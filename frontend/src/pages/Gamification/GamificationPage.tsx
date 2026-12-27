@@ -3,7 +3,7 @@ import api from '@/api/client';
 import useAuthStore from '@/store/authStore';
 import { PageSpinner } from '@/components/ui/PageSpinner';
 import { ErrorState } from '@/components/ui/States';
-
+import GameArena from './games/GameArena';
 export default function GamificationPage() {
   const { user } = useAuthStore();
   const { data, isLoading, isError, refetch } = useQuery({
@@ -23,7 +23,8 @@ export default function GamificationPage() {
 
   return (
     <div style={{ padding: 'var(--space-8) var(--space-6)', maxWidth: 'var(--content-max)', margin: '0 auto' }}>
-      <div style={{ marginBottom: 'var(--space-8)' }}>
+      <GameArena />
+<div style={{ marginBottom: 'var(--space-8)' }}>
         <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--color-accent)' }}>Gamification</span>
         <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-3xl)', fontWeight: 500, color: 'var(--color-ink)', marginTop: 'var(--space-2)' }}>XP, Badges & Challenges</h1>
       </div>

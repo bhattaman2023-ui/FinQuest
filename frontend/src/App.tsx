@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import AppShell from '@/components/layout/AppShell';
 import PageSpinner from '@/components/ui/PageSpinner';
 import useThemeStore from '@/store/themeStore';
+const CoursePage = lazy(() => import('@/pages/Learn/CoursePage'));
 
 // Lazy-loaded routes
 const LandingPage       = lazy(() => import('@/pages/Landing/LandingPage'));
@@ -47,6 +48,7 @@ export default function App() {
           <Route path="/dashboard"    element={<HomePage />} />
           <Route path="/learn"        element={<LearnPage />} />
           <Route path="/learn/glossary" element={<GlossaryPage />} />
+          <Route path="/learn/:courseSlug" element={<CoursePage />} />
           <Route path="/learn/:courseSlug/:lessonSlug" element={<LessonPage />} />
           <Route path="/simulator"    element={<SimulatorPage />} />
           <Route path="/portfolio"    element={<PortfolioPage />} />
