@@ -68,3 +68,21 @@ services:
         value: https://generativelanguage.googleapis.com/v1beta/openai
       - key: INITIAL_WALLET_BALANCE
         value: "100000"
+
+  - type: cron
+    name: finquest-price-ingest
+    runtime: python
+    plan: starter
+    region: singapore
+    rootDir: ml
+    buildCommand: pip install -r requirements.txt
+    startCommand: python ingest_prices.py
+    schedule: "0 14 * * 1-5"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: DATABASE_URL
+        fromService:
+          type: web
+          name: finquest-ml
+          envVarKey: DATABASE_URL

@@ -7,23 +7,11 @@ interface TickerItem {
   value: number;
   change: number;
   type: 'SIMULATED' | 'HISTORICAL' | 'LIVE';
+  lastUpdated?: string;
 }
 
-// Seed data — served by backend /api/market/ticker
-// Until connected, we display clearly labelled HISTORICAL data.
-const SEED_TICKERS: TickerItem[] = [
-  { symbol: 'NIFTY 50',   value: 24180.80, change: 0.62,  type: 'HISTORICAL' },
-  { symbol: 'SENSEX',     value: 79748.63, change: 0.58,  type: 'HISTORICAL' },
-  { symbol: 'NIFTY BANK', value: 51842.30, change: -0.21, type: 'HISTORICAL' },
-  { symbol: 'NIFTY IT',   value: 44212.15, change: 1.14,  type: 'HISTORICAL' },
-  { symbol: 'RELIANCE',   value: 1284.55,  change: -0.44, type: 'SIMULATED' },
-  { symbol: 'TCS',        value: 4192.00,  change: 0.87,  type: 'SIMULATED' },
-  { symbol: 'INFY',       value: 1876.30,  change: 1.22,  type: 'SIMULATED' },
-  { symbol: 'HDFCBANK',   value: 1724.80,  change: -0.31, type: 'SIMULATED' },
-];
-
 export default function TickerStrip() {
-  const [tickers, setTickers] = useState<TickerItem[]>(SEED_TICKERS);
+  const [tickers, setTickers] = useState<TickerItem[]>([]);
   const [now, setNow] = useState(new Date());
   const [paused, setPaused] = useState(false);
 
@@ -33,7 +21,7 @@ export default function TickerStrip() {
     return () => clearInterval(id);
   }, []);
 
-  // Keep seed data available if the backend ticker request fails.
+  // Show only prices returned by the backend; never substitute demo prices.
   useEffect(() => {
     fetch('/api/market/ticker')
       .then((response) => {
@@ -44,7 +32,7 @@ export default function TickerStrip() {
         if (data.tickers) setTickers(data.tickers);
       })
       .catch((error: unknown) => {
-        console.error('Failed to load market ticker; continuing with seed data.', error);
+        console.error('Failed to load verified market data.', error);
       });
   }, []);
 
@@ -60,7 +48,11 @@ export default function TickerStrip() {
           {formatDateIST(now, 'short')}
         </time>
         <span className={styles.disclaimer} role="note">
-          Simulated prices — educational only
+          {tickers.some(item => item.type === 'HISTORICAL')
+            ? 'Historical closing prices — not live market data'
+            : tickers.some(item => item.type === 'SIMULATED')
+              ? 'Synthetic prices — educational only'
+              : 'Verified market data unavailable'}
         </span>
       </div>
 
@@ -73,10 +65,11 @@ export default function TickerStrip() {
           className={styles.track}
           style={{ animationPlayState: paused ? 'paused' : 'running' }}
         >
-          {/* Duplicate for seamless loop */}
-          {[...tickers, ...tickers].map((item, i) => (
-            <TickerCell key={`${item.symbol}-${i}`} item={item} />
-          ))}
+          {tickers.length > 0
+            ? [...tickers, ...tickers].map((item, i) => (
+                <TickerCell key={`${item.symbol}-${i}`} item={item} />
+              ))
+            : <span className={styles.cell}>No verified market prices are currently available.</span>}
         </div>
       </div>
     </div>
@@ -100,11 +93,11 @@ function TickerCell({ item }: { item: TickerItem }) {
       </span>
       <span
         className={styles.dataType}
-        title={
-          item.type === 'SIMULATED' ? 'Price generated for educational simulation' :
-          item.type === 'HISTORICAL' ? 'Last available historical price from NSE data' :
-          'Live market price'
-        }
+        title={item.type === 'SIMULATED'
+          ? 'Synthetic price for local educational simulation'
+          : item.type === 'HISTORICAL'
+            ? `Last available historical close${item.lastUpdated ? `: ${item.lastUpdated}` : ''}; not live`
+            : 'Live market price'}
       >
         {item.type}
       </span>

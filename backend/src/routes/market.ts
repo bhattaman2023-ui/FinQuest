@@ -9,9 +9,9 @@ export const marketRouter = Router();
 marketRouter.get('/ticker', async (_req, res, next) => {
   try {
     // Get latest price for each stock from historical_prices
-    type TickerRow = { symbol: string; close: string; prev_close: string; data_source: string };
+    type TickerRow = { symbol: string; close: string; prev_close: string; data_source: string; trade_date: string };
     const { rows } = await query<TickerRow>(
-      `SELECT DISTINCT ON (symbol) symbol, close, data_source,
+      `SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date,
          LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close
        FROM historical_prices
        ORDER BY symbol, trade_date DESC`
@@ -26,17 +26,10 @@ marketRouter.get('/ticker', async (_req, res, next) => {
         value:  close,
         change: Math.round(change * 100) / 100,
         type:   r.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        lastUpdated: new Date(r.trade_date).toISOString().slice(0, 10),
       };
     });
-
-    // Add index placeholders (always HISTORICAL)
-    const indices = [
-      { symbol: 'NIFTY 50',   value: 24180.80, change: 0.62,  type: 'HISTORICAL' },
-      { symbol: 'SENSEX',     value: 79748.63, change: 0.58,  type: 'HISTORICAL' },
-      { symbol: 'NIFTY BANK', value: 51842.30, change: -0.21, type: 'HISTORICAL' },
-    ];
-
-    res.json({ tickers: [...indices, ...tickers] });
+    res.json({ tickers });
   } catch (err) { next(err); }
 });
 

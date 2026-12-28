@@ -28,13 +28,29 @@ export default function SimulatorPage() {
   const filtered = (stocks ?? []).filter(s =>
     search === '' || s.symbol.includes(search.toUpperCase()) || s.name.toLowerCase().includes(search.toLowerCase())
   );
+  const hasHistoricalPrices = (stocks ?? []).some(stock => stock.priceType === 'HISTORICAL');
+  const hasSimulatedPrices = (stocks ?? []).some(stock => stock.priceType === 'SIMULATED');
+  const priceLabel = hasHistoricalPrices && hasSimulatedPrices
+    ? 'MIXED PRICE SOURCES'
+    : hasHistoricalPrices
+      ? 'HISTORICAL'
+      : hasSimulatedPrices
+        ? 'SIMULATED'
+        : 'NO VERIFIED PRICES';
+  const priceDisclosure = hasHistoricalPrices && hasSimulatedPrices
+    ? 'Historical closes and synthetic local sample prices are labelled per instrument. No price shown here is a live quote.'
+    : hasHistoricalPrices
+      ? 'Prices are the latest available historical closes, not live market quotes.'
+      : hasSimulatedPrices
+        ? 'Synthetic prices for local educational use only. These are not real NSE prices.'
+        : 'No verified historical prices are available yet. No demo prices are shown.';
 
   return (
     <div style={{ padding: 'var(--space-6)', maxWidth: 'var(--content-max)', margin: '0 auto' }}>
       {/* Disclaimer banner */}
       <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', padding: 'var(--space-3) var(--space-5)', background: 'var(--color-sage)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)', marginBottom: 'var(--space-6)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
         <AlertCircle size={14} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
-        All prices are <strong style={{ color: 'var(--color-ink)' }}>SIMULATED</strong> — synthetic data for educational use only. Not real NSE prices. No real money involved.
+        <strong style={{ color: 'var(--color-ink)' }}>{priceDisclosure}</strong> No real money is involved.
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 'var(--space-6)', alignItems: 'start' }}>
@@ -43,7 +59,7 @@ export default function SimulatorPage() {
           <div style={{ padding: 'var(--space-4)', borderBottom: '1px solid var(--color-hairline)' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-3)' }}>
               <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-lg)', fontWeight: 500 }}>NSE Instruments</h2>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-gain)', fontWeight: 600, background: 'rgba(47,125,91,0.08)', padding: '2px 8px', borderRadius: 'var(--radius-pill)' }}>SIMULATED</span>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', fontWeight: 600, background: 'var(--color-bg)', padding: '2px 8px', borderRadius: 'var(--radius-pill)' }}>{priceLabel}</span>
             </div>
             <div style={{ position: 'relative' }}>
               <Search size={13} style={{ position: 'absolute', left: 'var(--space-3)', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)' }} />
@@ -52,6 +68,11 @@ export default function SimulatorPage() {
             </div>
           </div>
           <div style={{ maxHeight: 480, overflowY: 'auto' }}>
+            {filtered.length === 0 && (
+              <p style={{ padding: 'var(--space-5)', fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>
+                {stocks?.length ? 'No instruments match your search.' : 'No verified stock prices are currently available.'}
+              </p>
+            )}
             {filtered.map(s => (
               <button key={s.symbol} onClick={() => setSelected(s)}
                 style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: 'var(--space-3) var(--space-4)', background: selected?.symbol === s.symbol ? 'var(--color-sage)' : 'transparent', cursor: 'pointer', textAlign: 'left', border: 'none', borderBottom: '1px solid var(--color-hairline)' }}>
