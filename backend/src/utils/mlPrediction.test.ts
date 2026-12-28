@@ -8,6 +8,7 @@ describe('mapMlPrediction', () => {
       data_source: 'YFINANCE_NS',
       last_data_date: '2026-11-27',
       horizon_days: 5,
+      key_indicators: { rsi: 55, macd: 1.234, macd_signal: 1.1, daily_return: 0.8, volatility: 1.4 },
     })).toMatchObject({
       confidenceUp: 0.61,
       confidenceDown: 0.17,
@@ -15,6 +16,7 @@ describe('mapMlPrediction', () => {
       dataSource: 'YFINANCE_NS',
       lastDataDate: '2026-11-27',
       horizonDays: 5,
+      keyIndicators: { rsi: 55, macd: 1.234, macd_signal: 1.1, daily_return: 0.8, volatility: 1.4 },
     });
   });
 

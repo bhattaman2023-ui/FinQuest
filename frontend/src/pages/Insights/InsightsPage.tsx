@@ -83,7 +83,7 @@ function PerformanceTab() {
       {isError && <ErrorState message="Could not load performance data." onRetry={refetch} />}
       {data && (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 'var(--space-4)', marginBottom: 'var(--space-6)' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 'var(--space-4)', marginBottom: 'var(--space-6)' }}>
             <MetricCard label="Total Return" value={formatPercent(data.metrics.totalReturnPct)} positive={data.metrics.totalReturnPct >= 0} />
             <MetricCard label="Volatility (ann.)" value={`${data.metrics.volatilityPct.toFixed(2)}%`} sub="20-day, annualised" />
             <MetricCard label="Max Drawdown" value={`-${data.metrics.maxDrawdownPct.toFixed(2)}%`} positive={false} sub="Peak-to-trough" />
@@ -131,6 +131,7 @@ function IndicatorsTab() {
             <MetricCard label="RSI (14)" value={data.current.rsi !== null ? data.current.rsi.toFixed(1) : '—'} sub={data.current.rsi !== null ? (data.current.rsi > 70 ? 'Overbought' : data.current.rsi < 30 ? 'Oversold' : 'Neutral') : ''} />
             <MetricCard label="MACD" value={data.current.macd !== null ? data.current.macd.toFixed(2) : '—'} sub={`Signal: ${data.current.macdSignal?.toFixed(2) ?? '—'}`} />
             <MetricCard label="MA 20" value={data.current.ma20 !== null ? formatINR(data.current.ma20) : '—'} />
+            <MetricCard label="Bollinger (20, 2σ)" value={data.current.bollingerLower !== null && data.current.bollingerUpper !== null ? `${formatINR(data.current.bollingerLower)} – ${formatINR(data.current.bollingerUpper)}` : 'Unavailable'} sub="Lower – upper band" />
           </div>
 
           {/* Price + Moving Averages chart */}
@@ -146,6 +147,9 @@ function IndicatorsTab() {
                   <Line type="monotone" dataKey="ma5"  stroke="#B7791F" strokeWidth={1} dot={false} strokeDasharray="4 2" name="MA5" />
                   <Line type="monotone" dataKey="ma20" stroke="var(--color-gain)" strokeWidth={1} dot={false} strokeDasharray="4 2" name="MA20" />
                   <Line type="monotone" dataKey="ma50" stroke="#1B6CA8" strokeWidth={1} dot={false} strokeDasharray="4 2" name="MA50" />
+                  <Line type="monotone" dataKey="bollingerUpper" stroke="#8B4513" strokeWidth={1} dot={false} strokeDasharray="2 3" name="Bollinger upper" />
+                  <Line type="monotone" dataKey="bollingerMiddle" stroke="#8B4513" strokeWidth={1} dot={false} name="Bollinger middle" />
+                  <Line type="monotone" dataKey="bollingerLower" stroke="#8B4513" strokeWidth={1} dot={false} strokeDasharray="2 3" name="Bollinger lower" />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -217,6 +221,7 @@ function MLTab() {
   const predictionColor = data?.prediction === 'UP' ? 'var(--color-gain)' : data?.prediction === 'DOWN' ? 'var(--color-loss)' : 'var(--color-muted)';
   const tierAccuracy = modelInfo?.confidenceTiers?.test?.[data?.confidenceLevel === 'HIGH' ? 'high' : 'low']?.accuracy;
   const predictedAt = data?.predicted_at ?? data?.predictedAt;
+  const keyIndicators = data?.keyIndicators as Record<string, number | null> | undefined;
 
   return (
     <div>
@@ -319,6 +324,31 @@ function MLTab() {
               <ul style={{ margin: 0, paddingLeft: 'var(--space-5)', fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>
                 {data.insights.map((note: string) => <li key={note}>{note}</li>)}
               </ul>
+            </div>
+          )}
+
+          {!data.mlDown && data.error !== 'ML_SERVICE_UNAVAILABLE' && keyIndicators && (
+            <div style={{ marginTop: 'var(--space-6)' }}>
+              <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-lg)', fontWeight: 500, marginBottom: 'var(--space-3)' }}>Latest model indicators</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 'var(--space-3)' }}>
+                {[
+                  { label: 'RSI (14)', value: keyIndicators.rsi, suffix: '' },
+                  { label: 'MACD', value: keyIndicators.macd, suffix: '' },
+                  { label: 'MACD signal', value: keyIndicators.macd_signal, suffix: '' },
+                  { label: 'Daily return', value: keyIndicators.daily_return, suffix: '%' },
+                  { label: 'Volatility', value: keyIndicators.volatility, suffix: '%' },
+                ].map(({ label, value, suffix }) => (
+                  <div key={label} style={{ padding: 'var(--space-4)', background: 'var(--color-surface)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)' }}>
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{label}</div>
+                    <div style={{ marginTop: 'var(--space-2)', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                      {typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(2)}${suffix}` : 'Unavailable'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p style={{ marginTop: 'var(--space-2)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
+                Calculated from the latest approved historical price session. These values are not live quotes.
+              </p>
             </div>
           )}
 

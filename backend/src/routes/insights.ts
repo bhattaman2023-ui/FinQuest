@@ -105,6 +105,17 @@ insightsRouter.get('/indicators/:symbol', requireAuth, async (req, res, next) =>
     const ma20 = sma(closes, 20);
     const ma50 = sma(closes, 50);
 
+    // Twenty-session Bollinger Bands (two sample standard deviations), matching
+    // the rolling-window convention used by the model's Bollinger feature.
+    const bollinger = closes.map((_, i) => {
+      if (i < 19) return { middle: null, upper: null, lower: null };
+      const window = closes.slice(i - 19, i + 1);
+      const middle = window.reduce((sum, value) => sum + value, 0) / 20;
+      const variance = window.reduce((sum, value) => sum + (value - middle) ** 2, 0) / 19;
+      const deviation = Math.sqrt(variance) * 2;
+      return { middle, upper: middle + deviation, lower: middle - deviation };
+    });
+
     // ── RSI(14) ──────────────────────────────────────────────────
     function rsi(arr: number[], period = 14): (number | null)[] {
       const result: (number | null)[] = new Array(arr.length).fill(null);
@@ -156,6 +167,9 @@ insightsRouter.get('/indicators/:symbol', requireAuth, async (req, res, next) =>
         ma5:       ma5[idx] !== null ? Math.round(ma5[idx]! * 100) / 100 : null,
         ma20:      ma20[idx] !== null ? Math.round(ma20[idx]! * 100) / 100 : null,
         ma50:      ma50[idx] !== null ? Math.round(ma50[idx]! * 100) / 100 : null,
+        bollingerMiddle: bollinger[idx].middle !== null ? Math.round(bollinger[idx].middle! * 100) / 100 : null,
+        bollingerUpper: bollinger[idx].upper !== null ? Math.round(bollinger[idx].upper! * 100) / 100 : null,
+        bollingerLower: bollinger[idx].lower !== null ? Math.round(bollinger[idx].lower! * 100) / 100 : null,
         rsi:       rsiValues[idx] !== null ? Math.round(rsiValues[idx]! * 100) / 100 : null,
         macd:      Math.round(macdLine[idx] * 100) / 100,
         macdSignal: Math.round(signal[idx] * 100) / 100,

@@ -18,6 +18,7 @@ export function mapMlPrediction(payload: Record<string, any>) {
     lastDataDate: payload.last_data_date ?? payload.lastDataDate ?? null,
     confidenceLevel: ['HIGH', 'LOW'].includes(payload.confidence_level) ? payload.confidence_level : null,
     moveThresholdPct: payload.move_threshold_pct ?? null,
+    keyIndicators: payload.key_indicators ?? payload.keyIndicators ?? null,
     insights: Array.isArray(payload.insights) ? payload.insights : [],
     horizonDays: payload.horizon_days ?? payload.horizonDays ?? 5,
   };
