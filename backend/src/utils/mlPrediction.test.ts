@@ -1,4 +1,4 @@
-import { mapMlPrediction } from './mlPrediction';
+import { mapMlPrediction, mapModelInfo } from './mlPrediction';
 
 describe('mapMlPrediction', () => {
   it('maps all nested FastAPI class probabilities and provenance', () => {
@@ -23,6 +23,26 @@ describe('mapMlPrediction', () => {
       confidenceUp: null,
       confidenceDown: null,
       confidenceSideways: null,
+    });
+  });
+});
+
+describe('confidence level', () => {
+  it('passes HIGH and LOW through and drops anything else', () => {
+    expect(mapMlPrediction({ confidence_level: 'HIGH' }).confidenceLevel).toBe('HIGH');
+    expect(mapMlPrediction({ confidence_level: 'LOW' }).confidenceLevel).toBe('LOW');
+    expect(mapMlPrediction({ confidence_level: 'certain' }).confidenceLevel).toBeNull();
+    expect(mapMlPrediction({}).confidenceLevel).toBeNull();
+  });
+});
+
+describe('mapModelInfo', () => {
+  it('flattens FastAPI model metadata into the fields the client reads', () => {
+    expect(mapModelInfo({
+      model_version: 'v2',
+      meta: { test_accuracy: 0.37, baseline_accuracy: 0.32, balanced_accuracy: 0.37, macro_f1: 0.35, data_source: 'YFINANCE_NS' },
+    })).toMatchObject({
+      modelVersion: 'v2', testAccuracy: 0.37, baselineAccuracy: 0.32, balancedAccuracy: 0.37, macroF1: 0.35, dataSource: 'YFINANCE_NS',
     });
   });
 });

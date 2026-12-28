@@ -16,8 +16,9 @@ symbols:
 
 # ── Data settings ────────────────────────────────────────────
 data:
-  start_date: "2019-01-01"
-  end_date: "2024-12-31"
+  start_date: "2019-01-01"     # first date ingest_prices.py stores in PostgreSQL
+  train_start_date: "2010-01-01" # training uses longer history than the app needs
+  end_date: "2026-12-25"       # training end (exclusive); move forward when retraining
   source: "yfinance"           # yfinance | synthetic (training source)
   adjustment: "auto"           # yfinance auto-adjust flag
   request_delay_seconds: 1.0    # spacing between sequential Yahoo Finance ticker requests
@@ -25,12 +26,18 @@ data:
 # ── Label settings ───────────────────────────────────────────
 labels:
   horizon_days: 5              # forward-looking period (trading days)
+  method: "volatility"         # volatility | fixed
+  # volatility: threshold = multiplier x 20-day volatility x sqrt(horizon_days).
+  # Gives three similar-sized classes, so SIDEWAYS no longer dominates.
+  volatility_multiplier: 0.4
+  # Used only when method is "fixed":
   up_threshold: 0.02           # +2% → UP
   down_threshold: -0.02        # -2% → DOWN
   # else → SIDEWAYS
 
 # ── Feature settings ─────────────────────────────────────────
 features:
+  feature_set: "technical"     # technical (v2) | legacy (v1)
   moving_averages: [5, 10, 20, 50]
   rsi_window: 14
   macd_fast: 12
@@ -42,27 +49,39 @@ features:
 # ── Train/test split ─────────────────────────────────────────
 split:
   method: "chronological"      # MUST be chronological — never random
-  test_ratio: 0.20
+  test_ratio: 0.12             # about the last two years
+
+# Each year is scored by a model trained only on earlier data
+validation:
+  walk_forward_years: [2021, 2022, 2023, 2024]
+
+# Refuse to save a model that (almost) never predicts one of the classes
+quality:
+  min_predicted_class_share: 0.10
+  # Share of validation predictions labelled HIGH confidence; sets the cut-off for serving
+  high_confidence_share: 0.20
 
 # ── Model ────────────────────────────────────────────────────
 model:
-  type: "RandomForestClassifier"
-  n_estimators: 300
+  type: "RandomForestLogisticEnsemble" # or RandomForestClassifier
+  logistic_c: 0.05
+  n_estimators: 200
   max_depth: 8
-  min_samples_leaf: 20
+  min_samples_leaf: 50
   class_weight: "balanced"
   random_state: 42
   n_jobs: -1
 
 # ── Calibration ──────────────────────────────────────────────
 calibration:
-  enabled: true
+  # Keep off: sigmoid calibration undid class balancing and caused v1 to predict only SIDEWAYS.
+  enabled: false
   method: "sigmoid"            # sigmoid | isotonic
 
 # ── Output ───────────────────────────────────────────────────
 output:
   model_dir: "models"
-  model_version: "v1"          # bump when retraining
+  model_version: "v2"          # bump when retraining
 
 # Manual PostgreSQL ingestion. A null end date follows the current NSE calendar date.
 ingestion:

@@ -47,3 +47,8 @@
 ## D-011: Streak reset rules (IST midnight)
 **Decision:** A streak day counts if the user completes at least one lesson on that calendar day in IST (Asia/Kolkata). Missing a day resets the streak to 0.
 **Rationale:** Spec requires IST timezone for streaks.
+
+## D-012: ML v2 uses volatility-scaled labels and no calibration (supersedes D-006)
+**Decision:** UP/DOWN thresholds are 0.4 × 20-day volatility × √5 per stock. The model is a Random Forest + logistic regression ensemble with balanced class weights and `calibration.enabled: false`. Probabilities are reported as uncalibrated.
+**Rationale:** v1 predicted SIDEWAYS for almost every row. Sigmoid calibration undid the class balancing, and fixed ±2% labels made SIDEWAYS the largest class. The choice was made on 2021–2024 walk-forward validation, before the final test was scored. Adding 15 more stocks did not improve validation, so the original 8 were kept.
+**Known limit:** On the final test the model showed no skill at separating UP from DOWN (AUC 0.48).

@@ -22,13 +22,19 @@ import numpy as np
 import pandas as pd
 import yaml
 from sklearn.calibration import CalibratedClassifierCV
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.base import clone
+from sklearn.ensemble import RandomForestClassifier, VotingClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
-    accuracy_score, classification_report, confusion_matrix, f1_score
+    accuracy_score, balanced_accuracy_score, classification_report, confusion_matrix, f1_score,
+    recall_score, roc_auc_score,
 )
 from sklearn.model_selection import TimeSeriesSplit
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.dummy import DummyClassifier
+
+from features import compute_features, feature_columns, movement_threshold
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("finquest.train")
@@ -53,40 +59,19 @@ SEED = CONFIG["model"]["random_state"]
 np.random.seed(SEED)
 
 
-# ── Feature engineering (matches serve.py exactly) ──────────────
-def compute_features(df: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    df = df.copy().sort_values("Date").reset_index(drop=True)
-    df["daily_return"] = df["Close"].pct_change(fill_method=None)
+# ── Labels ───────────────────────────────────────────────────────
+def add_labels(df: pd.DataFrame, h: int, up: float, down: float,
+               volatility_multiplier: float | None = None) -> pd.DataFrame:
+    """Add forward return label. Features at t, label from t+1...t+h (no leakage).
 
-    for w in cfg["moving_averages"]:
-        df[f"ma_{w}"]       = df["Close"].rolling(w).mean()
-        df[f"ma_{w}_ratio"] = df["Close"] / df[f"ma_{w}"]
-
-    rsi_w = cfg["rsi_window"]
-    delta = df["Close"].diff()
-    gain  = delta.clip(lower=0).rolling(rsi_w).mean()
-    loss  = (-delta.clip(upper=0)).rolling(rsi_w).mean()
-    rs    = gain / loss.replace(0, np.nan)
-    df["rsi"] = 100 - (100 / (1 + rs))
-    df.loc[(loss == 0) & (gain > 0), "rsi"] = 100
-    df.loc[(loss == 0) & (gain == 0), "rsi"] = 50
-
-    fast, slow, sig = cfg["macd_fast"], cfg["macd_slow"], cfg["macd_signal"]
-    ema_fast = df["Close"].ewm(span=fast, adjust=False).mean()
-    ema_slow = df["Close"].ewm(span=slow, adjust=False).mean()
-    df["macd"]        = ema_fast - ema_slow
-    df["macd_signal"] = df["macd"].ewm(span=sig, adjust=False).mean()
-    df["macd_hist"]   = df["macd"] - df["macd_signal"]
-
-    df["volatility"]    = df["daily_return"].rolling(cfg["volatility_window"]).std()
-    df["volume_change"] = df["Volume"].pct_change(cfg["volume_change_window"], fill_method=None)
-    return df
-
-
-def add_labels(df: pd.DataFrame, h: int, up: float, down: float) -> pd.DataFrame:
-    """Add forward return label. Features at t, label from t+1...t+h (no leakage)."""
+    With volatility_multiplier set, the UP/DOWN threshold follows each stock's own
+    20-day volatility instead of the fixed up/down percentages.
+    """
     df = df.copy()
     df["forward_return"] = df["Close"].shift(-h) / df["Close"] - 1
+    if volatility_multiplier is not None:
+        up = movement_threshold(df["volatility_20"], h, volatility_multiplier)
+        down = -up
     df["label"] = "SIDEWAYS"
     df.loc[df["forward_return"] >  up,   "label"] = "UP"
     df.loc[df["forward_return"] <  down, "label"] = "DOWN"
@@ -95,6 +80,107 @@ def add_labels(df: pd.DataFrame, h: int, up: float, down: float) -> pd.DataFrame
         raise ValueError("Label horizon must be at least one trading day")
     df = df.iloc[:-h] if h < len(df) else df.iloc[0:0]
     return df
+
+
+# ── Model ────────────────────────────────────────────────────────
+SUPPORTED_MODELS = ("RandomForestClassifier", "RandomForestLogisticEnsemble")
+
+
+def build_model(mcfg: dict, seed: int):
+    """Build the configured classifier. Balanced weights keep the largest class from dominating."""
+    if mcfg.get("type") not in SUPPORTED_MODELS:
+        raise ValueError(f"model.type must be one of {SUPPORTED_MODELS}")
+    forest = RandomForestClassifier(
+        n_estimators=mcfg["n_estimators"],
+        max_depth=mcfg["max_depth"],
+        min_samples_leaf=mcfg["min_samples_leaf"],
+        class_weight=mcfg["class_weight"],
+        random_state=seed,
+        n_jobs=mcfg["n_jobs"],
+    )
+    if mcfg["type"] == "RandomForestClassifier":
+        return forest
+    logistic = make_pipeline(
+        StandardScaler(),
+        LogisticRegression(C=mcfg.get("logistic_c", 0.05), class_weight="balanced", max_iter=500),
+    )
+    return VotingClassifier([("rf", forest), ("lr", logistic)], voting="soft")
+
+
+def forest_importances(model):
+    """Feature importances of the forest inside a plain or ensemble model, if any."""
+    forest = getattr(model, "named_estimators_", {}).get("rf", model)
+    return getattr(forest, "feature_importances_", None)
+
+
+def model_matrix(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    return df[columns].replace([np.inf, -np.inf], np.nan).fillna(0)
+
+
+CLASSES = ["DOWN", "SIDEWAYS", "UP"]
+
+
+def score_predictions(y_true, y_pred, probabilities=None, classes=None) -> dict:
+    """Metrics that expose a model which only ever predicts one class."""
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    recalls = recall_score(y_true, y_pred, labels=CLASSES, average=None, zero_division=0)
+    result = {
+        "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
+        "balanced_accuracy": round(float(balanced_accuracy_score(y_true, y_pred)), 4),
+        "macro_f1": round(float(f1_score(y_true, y_pred, average="macro", zero_division=0)), 4),
+        "recall": {c: round(float(r), 4) for c, r in zip(CLASSES, recalls)},
+        "predicted_share": {c: round(float((y_pred == c).mean()), 4) for c in CLASSES},
+    }
+    moved = y_true != "SIDEWAYS"
+    if probabilities is not None and len(set(y_true[moved])) == 2:
+        up, down = (probabilities[moved, list(classes).index(c)] for c in ("UP", "DOWN"))
+        # 0.5 = coin toss at telling UP from DOWN on days when the stock did move.
+        result["up_vs_down_auc"] = round(float(roc_auc_score(
+            y_true[moved] == "UP", up / np.maximum(up + down, 1e-12))), 4)
+    return result
+
+
+def walk_forward(estimator, train_df: pd.DataFrame, columns: list[str], horizon: int, years) -> tuple[list[dict], pd.DataFrame]:
+    """Train on everything before each year, score that year. Never touches the final test.
+
+    Returns yearly scores and one row per prediction (actual, predicted, confidence).
+    """
+    results, predictions = [], []
+    dates = np.array(sorted(train_df["Date"].unique()))
+    for year in years or []:
+        start, end = pd.Timestamp(year, 1, 1), pd.Timestamp(year + 1, 1, 1)
+        before = dates[dates < np.datetime64(start)]
+        fold = train_df[(train_df["Date"] >= start) & (train_df["Date"] < end)]
+        if len(before) <= horizon or fold.empty:
+            continue
+        fit = train_df[train_df["Date"] < before[-horizon]]  # purge overlapping labels
+        model = clone(estimator).fit(model_matrix(fit, columns), fit["label"])
+        X = model_matrix(fold, columns)
+        scores = score_predictions(fold["label"], model.predict(X), model.predict_proba(X), model.classes_)
+        majority = np.full(len(fold), fit["label"].mode()[0])
+        scores["baseline_accuracy"] = round(float(accuracy_score(fold["label"], majority)), 4)
+        results.append({"year": int(year), "rows": len(fold), **scores})
+        predictions.append(pd.DataFrame({
+            "actual": fold["label"].to_numpy(), "predicted": model.predict(X),
+            "confidence": model.predict_proba(X).max(axis=1),
+        }))
+    columns_out = ["actual", "predicted", "confidence"]
+    return results, pd.concat(predictions, ignore_index=True) if predictions else pd.DataFrame(columns=columns_out)
+
+
+def confidence_tier_scores(predictions: pd.DataFrame, threshold: float) -> dict:
+    """Accuracy at or above the threshold (HIGH) and below it (LOW)."""
+    high = predictions["confidence"] >= threshold
+    tiers = {}
+    for name, rows in (("high", predictions[high]), ("low", predictions[~high])):
+        tiers[name] = {
+            "share": round(len(rows) / len(predictions), 4),
+            "accuracy": round(float((rows["actual"] == rows["predicted"]).mean()), 4) if len(rows) else None,
+            # What always answering this group's most common class would score.
+            "most_common_class_accuracy":
+                round(float(rows["actual"].value_counts(normalize=True).iloc[0]), 4) if len(rows) else None,
+        }
+    return tiers
 
 
 # ── Load data ────────────────────────────────────────────────────
@@ -116,7 +202,7 @@ def load_data(config: dict | None = None) -> pd.DataFrame:
             try:
                 ticker = yf.Ticker(sym)
                 hist = ticker.history(
-                    start=config["data"]["start_date"],
+                    start=config["data"].get("train_start_date") or config["data"]["start_date"],
                     end=config["data"]["end_date"],
                     auto_adjust=config["data"].get("adjustment", "auto") == "auto",
                 )
@@ -224,6 +310,12 @@ def main(
     feat_cfg  = CONFIG["features"]
     lbl_cfg   = CONFIG["labels"]
     h, up_t, dn_t = lbl_cfg["horizon_days"], lbl_cfg["up_threshold"], lbl_cfg["down_threshold"]
+    label_method = lbl_cfg.get("method", "fixed")
+    if label_method not in ("fixed", "volatility"):
+        raise ValueError("labels.method must be 'fixed' or 'volatility'")
+    vol_k = float(lbl_cfg["volatility_multiplier"]) if label_method == "volatility" else None
+    if vol_k is not None and not vol_k > 0:
+        raise ValueError("labels.volatility_multiplier must be positive")
     if h < 1 or not (dn_t < 0 < up_t):
         raise ValueError("labels require horizon_days >= 1, down_threshold < 0, and up_threshold > 0")
     if not feat_cfg["moving_averages"] or any(int(window) < 1 for window in feat_cfg["moving_averages"]):
@@ -238,7 +330,7 @@ def main(
     for sym, grp in df_raw.groupby("symbol"):
         grp = grp.sort_values("Date")
         grp = compute_features(grp, feat_cfg)
-        grp = add_labels(grp, h, up_t, dn_t)
+        grp = add_labels(grp, h, up_t, dn_t, vol_k)
         all_dfs.append(grp)
 
     if not all_dfs:
@@ -246,10 +338,10 @@ def main(
     data = pd.concat(all_dfs, ignore_index=True).dropna()
     log.info(f"After feature engineering: {len(data)} rows")
 
-    FEATURE_COLS = (
-        ["daily_return", "rsi", "macd", "macd_signal", "macd_hist", "volatility", "volume_change"] +
-        [f"ma_{w}_ratio" for w in feat_cfg["moving_averages"]]
-    )
+    # The diagnostic modes were written for, and document, the original v1 feature set.
+    any_diagnostic = (diagnostics_only or calibration_investigation or performance_investigation
+                      or rolling_validation or feature_investigation)
+    FEATURE_COLS = feature_columns(feat_cfg, "legacy" if any_diagnostic else None)
     missing_features = [c for c in FEATURE_COLS if c not in data.columns]
     if missing_features:
         raise ValueError(f"Missing configured features: {missing_features}")
@@ -287,8 +379,6 @@ def main(
         from diagnostics import run_rf_performance_investigation, write_diagnostic_report
 
         mcfg = CONFIG["model"]
-        if mcfg.get("type") != "RandomForestClassifier":
-            raise ValueError("Only model.type=RandomForestClassifier is supported")
         rf = RandomForestClassifier(
             n_estimators=mcfg["n_estimators"],
             max_depth=mcfg["max_depth"],
@@ -318,8 +408,6 @@ def main(
         from diagnostics import run_rolling_rf_validation, write_diagnostic_report
 
         mcfg = CONFIG["model"]
-        if mcfg.get("type") != "RandomForestClassifier":
-            raise ValueError("Only model.type=RandomForestClassifier is supported")
         rf = RandomForestClassifier(
             n_estimators=mcfg["n_estimators"],
             max_depth=mcfg["max_depth"],
@@ -349,8 +437,6 @@ def main(
         from diagnostics import run_feature_engineering_investigation, write_diagnostic_report
 
         mcfg = CONFIG["model"]
-        if mcfg.get("type") != "RandomForestClassifier":
-            raise ValueError("Only model.type=RandomForestClassifier is supported")
         rf = RandomForestClassifier(
             n_estimators=mcfg["n_estimators"],
             max_depth=mcfg["max_depth"],
@@ -399,8 +485,6 @@ def main(
 
     # ── Train model ────────────────────────────────────────────
     mcfg = CONFIG["model"]
-    if mcfg.get("type") != "RandomForestClassifier":
-        raise ValueError("Only model.type=RandomForestClassifier is supported")
     rf   = RandomForestClassifier(
         n_estimators=mcfg["n_estimators"],
         max_depth=mcfg["max_depth"],
@@ -459,6 +543,13 @@ def main(
         log.info("Calibration investigation complete; production model artifacts were not written.")
         return
 
+    base_model = build_model(mcfg, SEED)
+    folds, validation_predictions = walk_forward(base_model, train_df, FEATURE_COLS, horizon,
+                         CONFIG.get("validation", {}).get("walk_forward_years"))
+    for fold in folds:
+        log.info(f"Walk-forward {fold['year']}: balanced acc={fold['balanced_accuracy']:.4f}, "
+                 f"macro-F1={fold['macro_f1']:.4f}, predicted share={fold['predicted_share']}")
+
     calibrated_enabled = CONFIG["calibration"]["enabled"]
     if calibrated_enabled:
         log.info("Calibrating probabilities (CalibratedClassifierCV)...")
@@ -466,9 +557,9 @@ def main(
         # Purge at least the label horizon across all symbols between folds.
         calibration_gap = horizon * max(1, len(CONFIG["symbols"]))
         tscv  = TimeSeriesSplit(n_splits=5, gap=calibration_gap)
-        model = CalibratedClassifierCV(rf, method=CONFIG["calibration"]["method"], cv=tscv)
+        model = CalibratedClassifierCV(base_model, method=CONFIG["calibration"]["method"], cv=tscv)
     else:
-        model = rf
+        model = base_model
 
     model.fit(X_train, y_train)
     log.info("Training complete.")
@@ -486,6 +577,33 @@ def main(
     log.info(f"\nClassification Report:\n{report}")
     log.info(f"\nConfusion Matrix (UP / SIDEWAYS / DOWN):\n{cm}")
 
+    scores = score_predictions(y_test, y_pred, model.predict_proba(X_test), model.classes_)
+    log.info(f"Balanced accuracy: {scores['balanced_accuracy']:.4f} (random guess = 0.3333)")
+    log.info(f"Predicted share: {scores['predicted_share']}")
+    confidence = model.predict_proba(X_test).max(axis=1)
+    # HIGH cut-off comes from validation, never from the test set. Validation scores the
+    # uncalibrated model, so its cut-off would not fit calibrated probabilities.
+    confidence_tiers = None
+    if folds and not calibrated_enabled:
+        high_share = float(CONFIG.get("quality", {}).get("high_confidence_share", 0.2))
+        cutoff = round(float(validation_predictions["confidence"].quantile(1 - high_share)), 4)
+        confidence_tiers = {
+            "high_threshold": cutoff,
+            "validation": confidence_tier_scores(validation_predictions, cutoff),
+            "test": confidence_tier_scores(pd.DataFrame({
+                "actual": y_test.to_numpy(), "predicted": y_pred, "confidence": confidence}), cutoff),
+        }
+        log.info(f"Confidence tiers: {confidence_tiers}")
+
+    # Quality gate: a model that ignores a class must never replace a working one.
+    min_share = float(CONFIG.get("quality", {}).get("min_predicted_class_share", 0))
+    ignored = [c for c, share in scores["predicted_share"].items() if share < min_share]
+    if ignored:
+        raise RuntimeError(
+            f"Quality gate failed: {ignored} predicted on fewer than {min_share:.0%} of test rows. "
+            "The model has collapsed; no artifacts were written."
+        )
+
     # Feature importance (from inner RF if calibrated)
     importances = {}
     if calibrated_enabled:
@@ -493,14 +611,12 @@ def main(
             getattr(calibrated, "estimator", getattr(calibrated, "base_estimator", None))
             for calibrated in model.calibrated_classifiers_
         ]
-        fitted_estimators = [est for est in fitted_estimators if hasattr(est, "feature_importances_")]
-        if fitted_estimators:
-            importances = dict(zip(
-                FEATURE_COLS,
-                np.mean([est.feature_importances_ for est in fitted_estimators], axis=0).tolist(),
-            ))
-    elif hasattr(model, "feature_importances_"):
-        importances = dict(zip(FEATURE_COLS, model.feature_importances_.tolist()))
+        fold_importances = [forest_importances(est) for est in fitted_estimators]
+        fold_importances = [values for values in fold_importances if values is not None]
+        if fold_importances:
+            importances = dict(zip(FEATURE_COLS, np.mean(fold_importances, axis=0).tolist()))
+    elif forest_importances(model) is not None:
+        importances = dict(zip(FEATURE_COLS, forest_importances(model).tolist()))
 
     # ── Save artifacts ──────────────────────────────────────────
     model_path = MODEL_DIR / f"model_{VERSION}.joblib"
@@ -523,7 +639,16 @@ def main(
         "test_accuracy":  round(acc, 4),
         "macro_f1":       round(macro_f1, 4),
         "baseline_accuracy": round(baseline_acc, 4),
-        "beats_baseline": acc > baseline_acc,
+        "beats_baseline": bool(acc > baseline_acc),
+        "baseline_macro_f1": round(baseline_f1, 4),
+        "beats_baseline_macro_f1": bool(macro_f1 > baseline_f1),
+        "balanced_accuracy": scores["balanced_accuracy"],
+        "recall": scores["recall"],
+        "predicted_share": scores["predicted_share"],
+        "up_vs_down_auc": scores.get("up_vs_down_auc"),
+        "confidence_tiers": confidence_tiers,
+        "walk_forward": folds,
+        "model_type": mcfg["type"],
         "calibrated":     calibrated_enabled,
         "class_distribution": y_train.value_counts().to_dict(),
         "feature_importances": importances,
@@ -538,9 +663,39 @@ def main(
     log.info(f"Meta saved: {meta_path}")
 
     # ── MODEL_CARD.md ───────────────────────────────────────────
+    if vol_k is None:
+        label_text = (f"- **UP:** forward {h}-day return > {up_t*100:.1f}%\n"
+                      f"- **DOWN:** forward {h}-day return < {dn_t*100:.1f}%\n- **SIDEWAYS:** otherwise")
+    else:
+        label_text = (f"Threshold = {vol_k} x the stock's 20-day daily volatility x sqrt({h}).\n\n"
+                      f"- **UP:** forward {h}-day return above +threshold\n"
+                      f"- **DOWN:** forward {h}-day return below -threshold\n- **SIDEWAYS:** otherwise")
+    fold_rows = "\n".join(
+        f"| {f['year']} | {f['accuracy']:.4f} | {f['baseline_accuracy']:.4f} | "
+        f"{f['balanced_accuracy']:.4f} | {f['macro_f1']:.4f} |" for f in folds)
+    walk_forward_text = "" if not folds else f"""
+**Walk-forward validation** (trained only on earlier data, scored on the year shown):
+
+| Year | Accuracy | Majority baseline | Balanced accuracy | Macro F1 |
+|---|---|---|---|---|
+{fold_rows}
+"""
+    tier_text = ""
+    if confidence_tiers:
+        tier_rows = "\n".join(
+            f"| {period} | {tier.upper()} | {t['share']:.1%} | "
+            + (f"{t['accuracy']:.1%} | {t['most_common_class_accuracy']:.1%} |" if t["share"] else "n/a | n/a |")
+            for period in ("validation", "test") for tier, t in confidence_tiers[period].items())
+        tier_text = f"""
+**Confidence levels** (HIGH = model score of at least {confidence_tiers['high_threshold']:.4f}, set on validation):
+
+| Period | Level | Share of predictions | Accuracy | Always most common class |
+|---|---|---|---|---|
+{tier_rows}
+"""
     card = f"""# FINQUEST ML — MODEL CARD
 
-## Model: Random Forest Classifier (Educational)
+## Model: {mcfg["type"]} (Educational)
 **Version:** {VERSION}
 **Trained:** {meta['trained_at']}
 
@@ -564,9 +719,7 @@ Educational classification of near-future stock movement direction: UP / DOWN / 
 ---
 
 ## Label Definition
-- **UP:** forward {h}-day return > {up_t*100:.1f}%
-- **DOWN:** forward {h}-day return < {dn_t*100:.1f}%
-- **SIDEWAYS:** otherwise
+{label_text}
 
 ---
 
@@ -579,21 +732,26 @@ Educational classification of near-future stock movement direction: UP / DOWN / 
 | Metric | Value |
 |--------|-------|
 | Test accuracy | {acc:.4f} |
-| Macro F1 | {macro_f1:.4f} |
 | Baseline accuracy (majority class) | {baseline_acc:.4f} |
-| Beats baseline | {'✅ Yes' if acc > baseline_acc else '❌ No'} |
+| Beats baseline accuracy | {'✅ Yes' if acc > baseline_acc else '❌ No'} |
+| Balanced accuracy (random guess = 0.3333) | {scores['balanced_accuracy']:.4f} |
+| Macro F1 | {macro_f1:.4f} |
+| Baseline macro F1 | {baseline_f1:.4f} |
+| UP-vs-DOWN AUC (coin toss = 0.5) | {scores.get('up_vs_down_auc', 'n/a')} |
+| Predicted share DOWN / SIDEWAYS / UP | {' / '.join(f"{scores['predicted_share'][c]:.0%}" for c in CLASSES)} |
 
 **Classification Report:**
 ```
 {report}
 ```
-
+{walk_forward_text}{tier_text}
 ---
 
 ## Limitations
 - Financial time series are non-stationary. Past patterns may not repeat.
 - Synthetic data does not reflect actual NSE market dynamics.
-- Class imbalance is handled via `class_weight='balanced'` but SIDEWAYS often dominates.
+- Five-day direction is close to random. Treat every prediction as a weak signal.
+- Probabilities are {'calibrated' if calibrated_enabled else 'model scores, not calibrated chances'}.
 - Model accuracy is NOT a measure of trading profitability.
 - Never use this model for real investment decisions.
 

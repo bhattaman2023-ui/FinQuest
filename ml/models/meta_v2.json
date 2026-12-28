@@ -1,0 +1,199 @@
+{
+  "model_version": "v2",
+  "trained_at": "2026-12-28T18:02:58.324663+00:00",
+  "train_start": "2010-06-28",
+  "train_end": "2024-12-18",
+  "test_start": "2024-12-27",
+  "test_end": "2026-12-17",
+  "train_rows": 28584,
+  "test_rows": 3912,
+  "data_source": "YFINANCE_NS",
+  "feature_list": [
+    "daily_return",
+    "rsi",
+    "macd_pct",
+    "macd_hist_pct",
+    "volatility",
+    "volatility_20",
+    "volatility_60",
+    "volatility_ratio",
+    "return_5",
+    "return_10",
+    "return_20",
+    "return_60",
+    "atr_pct",
+    "bollinger",
+    "stochastic",
+    "volume_ratio",
+    "high_120_ratio",
+    "ma_5_ratio",
+    "ma_10_ratio",
+    "ma_20_ratio",
+    "ma_50_ratio"
+  ],
+  "label_config": {
+    "horizon_days": 5,
+    "method": "volatility",
+    "volatility_multiplier": 0.4,
+    "up_threshold": 0.02,
+    "down_threshold": -0.02
+  },
+  "test_accuracy": 0.3686,
+  "macro_f1": 0.3471,
+  "baseline_accuracy": 0.3216,
+  "beats_baseline": true,
+  "baseline_macro_f1": 0.1622,
+  "beats_baseline_macro_f1": true,
+  "balanced_accuracy": 0.3717,
+  "recall": {
+    "DOWN": 0.1498,
+    "SIDEWAYS": 0.3611,
+    "UP": 0.6041
+  },
+  "predicted_share": {
+    "DOWN": 0.1521,
+    "SIDEWAYS": 0.2779,
+    "UP": 0.57
+  },
+  "up_vs_down_auc": 0.4773,
+  "confidence_tiers": {
+    "high_threshold": 0.3958,
+    "validation": {
+      "high": {
+        "share": 0.1996,
+        "accuracy": 0.4331,
+        "most_common_class_accuracy": 0.3781
+      },
+      "low": {
+        "share": 0.8004,
+        "accuracy": 0.3798,
+        "most_common_class_accuracy": 0.3914
+      }
+    },
+    "test": {
+      "high": {
+        "share": 0.2768,
+        "accuracy": 0.4367,
+        "most_common_class_accuracy": 0.3509
+      },
+      "low": {
+        "share": 0.7232,
+        "accuracy": 0.3425,
+        "most_common_class_accuracy": 0.3415
+      }
+    }
+  },
+  "walk_forward": [
+    {
+      "year": 2021,
+      "rows": 1984,
+      "accuracy": 0.3846,
+      "balanced_accuracy": 0.3838,
+      "macro_f1": 0.3799,
+      "recall": {
+        "DOWN": 0.3246,
+        "SIDEWAYS": 0.4793,
+        "UP": 0.3475
+      },
+      "predicted_share": {
+        "DOWN": 0.3286,
+        "SIDEWAYS": 0.3785,
+        "UP": 0.2928
+      },
+      "up_vs_down_auc": 0.5107,
+      "baseline_accuracy": 0.4032
+    },
+    {
+      "year": 2022,
+      "rows": 1984,
+      "accuracy": 0.3634,
+      "balanced_accuracy": 0.3643,
+      "macro_f1": 0.3622,
+      "recall": {
+        "DOWN": 0.4144,
+        "SIDEWAYS": 0.3278,
+        "UP": 0.3507
+      },
+      "predicted_share": {
+        "DOWN": 0.4068,
+        "SIDEWAYS": 0.2833,
+        "UP": 0.31
+      },
+      "up_vs_down_auc": 0.5109,
+      "baseline_accuracy": 0.3866
+    },
+    {
+      "year": 2023,
+      "rows": 1960,
+      "accuracy": 0.4214,
+      "balanced_accuracy": 0.4005,
+      "macro_f1": 0.3982,
+      "recall": {
+        "DOWN": 0.2714,
+        "SIDEWAYS": 0.3323,
+        "UP": 0.598
+      },
+      "predicted_share": {
+        "DOWN": 0.2592,
+        "SIDEWAYS": 0.2214,
+        "UP": 0.5194
+      },
+      "up_vs_down_auc": 0.5434,
+      "baseline_accuracy": 0.3985
+    },
+    {
+      "year": 2024,
+      "rows": 1904,
+      "accuracy": 0.3929,
+      "balanced_accuracy": 0.3903,
+      "macro_f1": 0.3895,
+      "recall": {
+        "DOWN": 0.3234,
+        "SIDEWAYS": 0.4545,
+        "UP": 0.3931
+      },
+      "predicted_share": {
+        "DOWN": 0.2621,
+        "SIDEWAYS": 0.3729,
+        "UP": 0.365
+      },
+      "up_vs_down_auc": 0.4964,
+      "baseline_accuracy": 0.3661
+    }
+  ],
+  "model_type": "RandomForestLogisticEnsemble",
+  "calibrated": false,
+  "class_distribution": {
+    "UP": 10528,
+    "SIDEWAYS": 9577,
+    "DOWN": 8479
+  },
+  "feature_importances": {
+    "daily_return": 0.014945991605229206,
+    "rsi": 0.027411839835679342,
+    "macd_pct": 0.044468808574919104,
+    "macd_hist_pct": 0.03715031303976246,
+    "volatility": 0.07310604212589769,
+    "volatility_20": 0.12547550900667123,
+    "volatility_60": 0.06920280670142338,
+    "volatility_ratio": 0.1549500887832971,
+    "return_5": 0.028520634652908237,
+    "return_10": 0.0244209214186571,
+    "return_20": 0.037607267035447756,
+    "return_60": 0.045609573034133814,
+    "atr_pct": 0.058234539476020766,
+    "bollinger": 0.025093011237114795,
+    "stochastic": 0.02434880857954323,
+    "volume_ratio": 0.03872268827199179,
+    "high_120_ratio": 0.049857962310713606,
+    "ma_5_ratio": 0.022727307923077818,
+    "ma_10_ratio": 0.023889657143468964,
+    "ma_20_ratio": 0.029688766570281147,
+    "ma_50_ratio": 0.044567462673761465
+  },
+  "library_versions": {
+    "scikit-learn": "1.5.2",
+    "pandas": "2.2.3",
+    "numpy": "1.26.4"
+  }
+}

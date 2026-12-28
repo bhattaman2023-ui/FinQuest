@@ -333,6 +333,9 @@ def test_train_saves_loadable_model_and_metadata(tmp_path, monkeypatch):
     cfg["model"]["n_estimators"] = 8
     cfg["model"]["min_samples_leaf"] = 2
     cfg["calibration"]["enabled"] = True
+    cfg["quality"]["min_predicted_class_share"] = 0
+    cfg["validation"]["walk_forward_years"] = [2022]
+    cfg["data"].pop("train_start_date")
     monkeypatch.setattr(train, "CONFIG", cfg)
     monkeypatch.setattr(train, "MODEL_DIR", tmp_path)
     monkeypatch.setattr(train, "VERSION", "test")
@@ -346,6 +349,7 @@ def test_train_saves_loadable_model_and_metadata(tmp_path, monkeypatch):
     assert metadata["data_source"] == "SYNTHETIC_SAMPLE"
     assert metadata["calibrated"] is True
     assert metadata["feature_importances"]
+    assert [fold["year"] for fold in metadata["walk_forward"]] == [2022]
     assert metadata["train_end"] < metadata["test_start"]
     assert (tmp_path / "MODEL_CARD.md").exists()
 
@@ -400,6 +404,8 @@ def test_prediction_response_has_ordered_probabilities_and_confidence(monkeypatc
     assert body["confidence"] == 0.5
     assert body["data_source"] == "YFINANCE_NS"
     assert body["horizon_days"] == 5
+    assert body["move_threshold_pct"] > 0
+    assert any("RSI" in note for note in body["insights"])
     assert body["last_data_date"] == prices["Date"].max().date().isoformat()
 
 
@@ -448,3 +454,95 @@ def test_invalid_symbol_is_rejected(monkeypatch):
     client = TestClient(serve.app)
     response = client.post("/predict", headers={"X-Service-Token": "test-token"}, json={"symbol": "RELIANCE;DROP"})
     assert response.status_code == 422
+
+
+def test_volatility_labels_scale_with_each_stock():
+    """The same +3% move is UP for a calm stock and SIDEWAYS for a volatile one."""
+    frame = pd.DataFrame({"Close": [100.0, 103.0], "volatility_20": [0.01, 0.01]})
+    calm = train.add_labels(frame, h=1, up=0.02, down=-0.02, volatility_multiplier=1.0)
+    wild = train.add_labels(frame.assign(volatility_20=0.05), h=1, up=0.02, down=-0.02, volatility_multiplier=1.0)
+    assert calm["label"].tolist() == ["UP"]
+    assert wild["label"].tolist() == ["SIDEWAYS"]
+
+
+def test_features_never_use_future_prices():
+    cfg = train.CONFIG["features"]
+    columns = train.feature_columns(cfg, "technical")
+    prices = sample_prices(200)
+    changed = prices.copy()
+    changed.loc[150:, ["Open", "High", "Low", "Close", "Volume"]] *= 1.5
+    before = train.compute_features(prices, cfg).loc[:149, columns]
+    after = train.compute_features(changed, cfg).loc[:149, columns]
+    pd.testing.assert_frame_equal(before, after)
+    assert before.iloc[-1].notna().all()
+
+
+def test_quality_gate_blocks_collapsed_model(tmp_path, monkeypatch):
+    class OnlySideways(train.DummyClassifier):
+        def __init__(self):
+            super().__init__(strategy="constant", constant="SIDEWAYS")
+
+    cfg = json.loads(json.dumps(train.CONFIG))
+    cfg["data"].update(source="synthetic", start_date="2020-01-01", end_date="2023-12-31")
+    cfg["validation"]["walk_forward_years"] = []
+    monkeypatch.setattr(train, "CONFIG", cfg)
+    monkeypatch.setattr(train, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(train, "build_model", lambda *_args: OnlySideways())
+    with pytest.raises(RuntimeError, match="Quality gate failed"):
+        train.main()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_shipped_model_matches_config_and_does_not_collapse():
+    assert serve.load_artifacts()
+    meta = serve.ARTIFACTS["meta"]
+    assert meta["feature_list"] == train.feature_columns(train.CONFIG["features"])
+    assert meta["label_config"] == train.CONFIG["labels"]
+    assert min(meta["predicted_share"].values()) >= train.CONFIG["quality"]["min_predicted_class_share"]
+
+
+def test_prediction_rejects_history_too_short_for_the_model(monkeypatch):
+    """The shipped model needs 120 sessions; 100 must give a clear error, not a guess."""
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    assert serve.load_artifacts()
+    monkeypatch.setattr(serve, "MODEL_LOADED", True)
+    monkeypatch.setattr(serve, "MODEL_TOKEN", "test-token")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost:5432/test")
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda _url: FakeConnection()))
+    prices = sample_prices(100)
+    prices["Date"] = pd.bdate_range(end=pd.Timestamp.now(tz="Asia/Kolkata").date(), periods=100)
+    prices["data_source"], prices["price_adjustment"] = "YFINANCE_NS", "auto"
+    monkeypatch.setattr(pd, "read_sql", lambda *_args, **_kwargs: prices)
+    response = TestClient(serve.app).post(
+        "/predict", headers={"X-Service-Token": "test-token"}, json={"symbol": "RELIANCE"})
+    assert response.status_code == 422
+    assert "high_120_ratio" in response.json()["detail"]
+
+
+def test_confidence_level_uses_the_cutoff_stored_with_the_model():
+    meta = {"confidence_tiers": {"high_threshold": 0.4}}
+    assert serve.confidence_level(0.40, meta) == "HIGH"
+    assert serve.confidence_level(0.39, meta) == "LOW"
+    assert serve.confidence_level(0.39, {}) is None  # v1 has no cut-off
+    assert serve.confidence_level(None, meta) is None
+
+
+def test_confidence_tier_scores_split_at_the_threshold():
+    rows = pd.DataFrame({
+        "actual": ["UP", "DOWN", "UP", "UP"], "predicted": ["UP", "UP", "DOWN", "UP"],
+        "confidence": [0.5, 0.4, 0.3, 0.2],
+    })
+    tiers = train.confidence_tier_scores(rows, 0.4)
+    assert tiers["high"] == {"share": 0.5, "accuracy": 0.5, "most_common_class_accuracy": 0.5}
+    assert tiers["low"] == {"share": 0.5, "accuracy": 0.5, "most_common_class_accuracy": 1.0}
+
+
+def test_shipped_model_has_a_confidence_cutoff():
+    assert serve.load_artifacts()
+    assert 1 / 3 < serve.ARTIFACTS["meta"]["confidence_tiers"]["high_threshold"] < 1

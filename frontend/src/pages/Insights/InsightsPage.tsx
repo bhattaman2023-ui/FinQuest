@@ -215,6 +215,7 @@ function MLTab() {
   });
 
   const predictionColor = data?.prediction === 'UP' ? 'var(--color-gain)' : data?.prediction === 'DOWN' ? 'var(--color-loss)' : 'var(--color-muted)';
+  const tierAccuracy = modelInfo?.confidenceTiers?.test?.[data?.confidenceLevel === 'HIGH' ? 'high' : 'low']?.accuracy;
   const predictedAt = data?.predicted_at ?? data?.predictedAt;
 
   return (
@@ -234,6 +235,7 @@ function MLTab() {
             <div style={{ display: 'flex', gap: 'var(--space-6)', flexWrap: 'wrap' }}>
               <span><span style={{ color: 'var(--color-muted)' }}>Model:</span> <strong>{modelInfo.modelVersion}</strong></span>
               {modelInfo.testAccuracy && <span><span style={{ color: 'var(--color-muted)' }}>Test accuracy:</span> <strong>{(modelInfo.testAccuracy * 100).toFixed(1)}%</strong></span>}
+              {modelInfo.balancedAccuracy && <span><span style={{ color: 'var(--color-muted)' }}>Balanced accuracy:</span> <strong>{(modelInfo.balancedAccuracy * 100).toFixed(1)}%</strong> <span style={{ color: 'var(--color-muted)' }}>(guessing = 33.3%)</span></span>}
               {modelInfo.macroF1 && <span><span style={{ color: 'var(--color-muted)' }}>Macro F1:</span> <strong>{modelInfo.macroF1.toFixed(3)}</strong></span>}
               <span><span style={{ color: 'var(--color-muted)' }}>Data:</span> <strong>{modelInfo.dataSource}</strong></span>
             </div>
@@ -250,7 +252,7 @@ function MLTab() {
             <div style={{ padding: 'var(--space-6)', background: 'var(--color-bg)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)', textAlign: 'center' }}>
               <Brain size={32} style={{ color: 'var(--color-muted)', margin: '0 auto var(--space-4)' }} />
               <p style={{ fontWeight: 600, color: 'var(--color-ink)', marginBottom: 'var(--space-2)' }}>ML Service Unavailable</p>
-              <p style={{ fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>Train and start the ML service: <code style={{ background: 'var(--color-hairline)', padding: '1px 6px', borderRadius: 4 }}>cd ml &amp;&amp; python train.py --config config.yaml &amp;&amp; python serve.py</code></p>
+              <p style={{ fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>Start the ML service and check that recent prices are loaded: <code style={{ background: 'var(--color-hairline)', padding: '1px 6px', borderRadius: 4 }}>cd ml &amp;&amp; python -m uvicorn serve:app --port 8000</code></p>
             </div>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-6)' }}>
@@ -261,6 +263,18 @@ function MLTab() {
                   {data.prediction === 'UP' ? '↑' : data.prediction === 'DOWN' ? '↓' : '→'} {data.prediction}
                 </div>
                 <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>{data.symbol ?? symbol}</div>
+                {data.confidenceLevel && (
+                  <div style={{ marginTop: 'var(--space-3)' }}>
+                    <span style={{ display: 'inline-block', padding: '2px 10px', borderRadius: 'var(--radius-pill)', border: '1px solid var(--color-hairline)', background: 'var(--color-bg)', fontSize: 'var(--text-xs)', fontWeight: 600, color: data.confidenceLevel === 'HIGH' ? 'var(--color-ink)' : 'var(--color-muted)' }}>
+                      {data.confidenceLevel === 'HIGH' ? 'High confidence' : 'Low confidence · weak signal'}
+                    </span>
+                    {tierAccuracy != null && (
+                      <div style={{ marginTop: 'var(--space-1)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
+                        Predictions at this level were right {Math.round(tierAccuracy * 100)}% of the time in testing
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div style={{ marginTop: 'var(--space-2)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
                   Data: {data.dataSource ?? data.data_source ?? 'Unknown'}
                   {(data.lastDataDate ?? data.last_data_date) && ` · latest session ${(data.lastDataDate ?? data.last_data_date)}`}
@@ -299,8 +313,17 @@ function MLTab() {
             </div>
           )}
 
+          {data.insights?.length > 0 && (
+            <div style={{ marginTop: 'var(--space-6)', padding: 'var(--space-5)', background: 'var(--color-surface)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)' }}>
+              <div style={{ fontWeight: 600, color: 'var(--color-ink)', marginBottom: 'var(--space-3)', fontSize: 'var(--text-sm)' }}>What the indicators show</div>
+              <ul style={{ margin: 0, paddingLeft: 'var(--space-5)', fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>
+                {data.insights.map((note: string) => <li key={note}>{note}</li>)}
+              </ul>
+            </div>
+          )}
+
           <div style={{ marginTop: 'var(--space-6)', padding: 'var(--space-4)', background: 'rgba(183,121,31,0.06)', border: '1px solid rgba(183,121,31,0.2)', borderRadius: 'var(--radius-md)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
-            <strong style={{ color: 'var(--color-ink)' }}>About this model:</strong> A Random Forest classifies possible five-session movement from historical OHLCV features. It is an educational experiment, not a trading tool; model accuracy on future data is not guaranteed.
+            <strong style={{ color: 'var(--color-ink)' }}>About this model:</strong> A Random Forest and a logistic regression together classify possible five-session movement from historical OHLCV features. It is an educational experiment, not a trading tool; model accuracy on future data is not guaranteed.
           </div>
         </>
       )}

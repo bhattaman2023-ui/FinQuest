@@ -2,7 +2,7 @@ import { Router } from 'express';
 import axios from 'axios';
 import { query } from '../db/pool';
 import { requireAuth, AuthRequest } from '../middleware/auth';
-import { mapMlPrediction } from '../utils/mlPrediction';
+import { mapMlPrediction, mapModelInfo } from '../utils/mlPrediction';
 
 export const insightsRouter = Router();
 
@@ -418,7 +418,7 @@ insightsRouter.get('/model-info', requireAuth, async (_req, res, next) => {
         headers: { 'x-service-token': ML_TOKEN },
         timeout: ML_INFO_TIMEOUT_MS,
       });
-      return res.json({ ...mlRes.data, source: 'ml_service' });
+      return res.json({ ...mapModelInfo(mlRes.data), source: 'ml_service' });
     } catch {
       // Fall through to DB
     }

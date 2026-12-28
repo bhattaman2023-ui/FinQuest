@@ -22,7 +22,10 @@ import yaml
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from db_config import DatabaseConfigurationError, get_database_url
+from dotenv import dotenv_values
+
+import features
+from db_config import DEFAULT_DOTENV_PATH, DatabaseConfigurationError, get_database_url
 
 # ── Logging ─────────────────────────────────────────────────────
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -34,7 +37,9 @@ with open(CONFIG_PATH) as f:
     CONFIG = yaml.safe_load(f)
 
 MODEL_DIR   = Path(__file__).resolve().parent / CONFIG["output"]["model_dir"]
-MODEL_TOKEN = os.environ.get("ML_SERVICE_TOKEN")
+# Environment wins; otherwise use the same backend/.env the Node backend reads.
+MODEL_TOKEN = os.environ.get("ML_SERVICE_TOKEN") or dotenv_values(
+    DEFAULT_DOTENV_PATH, interpolate=False).get("ML_SERVICE_TOKEN")
 
 # ── Load model artifacts ─────────────────────────────────────────
 ARTIFACTS: dict = {}
@@ -87,44 +92,54 @@ def verify_token(x_service_token: Optional[str] = Header(None)):
     if x_service_token != MODEL_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid service token")
 
-# ── Feature engineering (must match train.py exactly) ───────────
+# ── Feature engineering (shared with train.py) ───────────────────
 def compute_features(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Compute features for the LAST row of a price DataFrame.
-    DataFrame must have: Date, Open, High, Low, Close, Volume columns.
-    """
-    cfg = CONFIG["features"]
-    df = df.copy().sort_values("Date").reset_index(drop=True)
-    df["daily_return"] = df["Close"].pct_change(fill_method=None)
+    return features.compute_features(df, CONFIG["features"])
 
-    for w in cfg["moving_averages"]:
-        if len(df) >= w:
-            df[f"ma_{w}"] = df["Close"].rolling(w).mean()
-            df[f"ma_{w}_ratio"] = df["Close"] / df[f"ma_{w}"]
 
-    # RSI
-    rsi_w = cfg["rsi_window"]
-    delta = df["Close"].diff()
-    gain  = delta.clip(lower=0).rolling(rsi_w).mean()
-    loss  = (-delta.clip(upper=0)).rolling(rsi_w).mean()
-    rs    = gain / loss.replace(0, np.nan)
-    df["rsi"] = 100 - (100 / (1 + rs))
-    df.loc[(loss == 0) & (gain > 0), "rsi"] = 100
-    df.loc[(loss == 0) & (gain == 0), "rsi"] = 50
+def band_pct(last_row: pd.Series, label_config: dict) -> Optional[float]:
+    """Size of move (in %) the model treats as UP or DOWN for this stock today."""
+    if label_config.get("method", "fixed") == "volatility":
+        band = features.movement_threshold(
+            last_row["volatility_20"], label_config["horizon_days"], label_config["volatility_multiplier"])
+    else:
+        band = label_config.get("up_threshold")
+    return None if band is None or not np.isfinite(band) else round(float(band) * 100, 2)
 
-    # MACD
-    fast, slow, sig = cfg["macd_fast"], cfg["macd_slow"], cfg["macd_signal"]
-    ema_fast = df["Close"].ewm(span=fast, adjust=False).mean()
-    ema_slow = df["Close"].ewm(span=slow, adjust=False).mean()
-    df["macd"]        = ema_fast - ema_slow
-    df["macd_signal"] = df["macd"].ewm(span=sig, adjust=False).mean()
-    df["macd_hist"]   = df["macd"] - df["macd_signal"]
 
-    # Volatility and volume change
-    df["volatility"]    = df["daily_return"].rolling(cfg["volatility_window"]).std()
-    df["volume_change"] = df["Volume"].pct_change(cfg["volume_change_window"], fill_method=None)
+def confidence_level(confidence: Optional[float], meta: dict) -> Optional[str]:
+    """HIGH if the score reaches the cut-off that training set on validation data."""
+    cutoff = (meta.get("confidence_tiers") or {}).get("high_threshold")
+    if confidence is None or cutoff is None:
+        return None
+    return "HIGH" if confidence >= cutoff else "LOW"
 
-    return df
+
+def build_insights(row: pd.Series, probabilities: dict, band: Optional[float], horizon: int) -> list[str]:
+    """Plain-language reading of the indicators. Describes the past; gives no advice."""
+    notes = []
+    rsi = row["rsi"]
+    if rsi >= 70:
+        notes.append(f"RSI is {rsi:.0f}: the recent rise has been strong (commonly called overbought).")
+    elif rsi <= 30:
+        notes.append(f"RSI is {rsi:.0f}: the recent fall has been strong (commonly called oversold).")
+    else:
+        notes.append(f"RSI is {rsi:.0f}: momentum is in the normal 30-70 range.")
+    side = "above" if row["macd_hist"] > 0 else "below"
+    notes.append(f"MACD is {side} its signal line: short-term momentum is {'improving' if side == 'above' else 'weakening'}.")
+    if "ma_50_ratio" in row and np.isfinite(row["ma_50_ratio"]):
+        gap = (row["ma_50_ratio"] - 1) * 100
+        notes.append(f"Price is {abs(gap):.1f}% {'above' if gap >= 0 else 'below'} its 50-day average.")
+    if np.isfinite(row["volatility_ratio"]):
+        ratio = row["volatility_ratio"]
+        level = "higher than" if ratio > 1.2 else "lower than" if ratio < 0.8 else "similar to"
+        notes.append(f"Recent price swings are {level} their 60-day norm.")
+    if band is not None:
+        notes.append(f"For this stock, a move of more than {band:.1f}% in {horizon} sessions counts as UP or DOWN.")
+    ranked = sorted(probabilities.values(), reverse=True)
+    if len(ranked) >= 2 and ranked[0] - ranked[1] < 0.05:
+        notes.append("The top two outcomes are almost equally likely, so this is a very weak signal.")
+    return notes
 
 # ── Schemas ──────────────────────────────────────────────────────
 class PredictRequest(BaseModel):
@@ -141,6 +156,9 @@ class PredictResponse(BaseModel):
     last_data_date: Optional[str]
     horizon_days: int
     key_indicators: dict
+    confidence_level: Optional[str] = None  # HIGH | LOW; None if the model has no cut-off
+    move_threshold_pct: Optional[float] = None  # move that counts as UP/DOWN
+    insights: list[str] = []
     predicted_at: str
     disclaimer: str
 
@@ -178,7 +196,10 @@ def predict(req: PredictRequest):
     model      = ARTIFACTS["model"]
     meta       = ARTIFACTS.get("meta", {})
     version    = ARTIFACTS.get("version", "unknown")
-    features   = meta.get("feature_list", [])
+    feature_list = meta.get("feature_list", [])
+    label_config = {**CONFIG["labels"], **(meta.get("label_config") or {})}
+    if meta.get("label_config") and "method" not in meta["label_config"]:
+        label_config["method"] = "fixed"  # v1 metadata predates labels.method
 
     # ── Load price data from DB ──────────────────────────────────
     # Serve only approved real Yahoo Finance history.
@@ -252,13 +273,16 @@ def predict(req: PredictRequest):
     last_date = str(df["Date"].iloc[-1].date()) if "Date" in df.columns else None
 
     # Build feature vector
-    if not features:
+    if not feature_list:
         raise HTTPException(503, "Model metadata has no feature list")
-    missing = [name for name in features if name not in df_feat.columns]
+    missing = [name for name in feature_list if name not in df_feat.columns]
     if missing:
         raise HTTPException(503, f"Feature mismatch: missing {missing}")
-    X = pd.DataFrame([last_row[features]], columns=features)
-    X = X.replace([np.inf, -np.inf], np.nan).fillna(0)
+    X = pd.DataFrame([last_row[feature_list]], columns=feature_list).astype(float)
+    incomplete = [name for name in feature_list if pd.isna(X[name].iloc[0])]
+    if incomplete:
+        raise HTTPException(422, f"Not enough price history for {symbol_ns} to calculate: {incomplete}")
+    X = X.replace([np.inf, -np.inf], 0)
 
     # Predict
     class_names = model.classes_
@@ -283,6 +307,9 @@ def predict(req: PredictRequest):
         "volatility":   round(float(last_row.get("volatility", 0)) * 100, 3),
     }
 
+    horizon = int(label_config["horizon_days"])
+    band = band_pct(last_row, label_config)
+
     return PredictResponse(
         symbol        = symbol_ns,
         prediction    = str(pred),
@@ -292,8 +319,11 @@ def predict(req: PredictRequest):
         model_version = version,
         data_source   = db_data_source,
         last_data_date = last_date,
-        horizon_days  = int(CONFIG["labels"]["horizon_days"]),
+        horizon_days  = horizon,
         key_indicators = indicators,
+        confidence_level = confidence_level(confidence, meta),
+        move_threshold_pct = band,
+        insights = build_insights(last_row, prob_dict, band, horizon),
         predicted_at  = datetime.now(timezone.utc).isoformat(),
         disclaimer    = (
             "EDUCATIONAL ONLY. This is a classification experiment, not price prediction. "
@@ -308,6 +338,3 @@ def train_endpoint():
         403,
         "Training via API is disabled. Run: python train.py --config config.yaml"
     )
-
-
-# ── Synthetic fallback ───────────────────────────────────────────

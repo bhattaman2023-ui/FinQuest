@@ -17,6 +17,8 @@ describe('Insights ML tab', () => {
           confidenceDown: 0.17,
           confidenceSideways: 0.22,
           horizonDays: 5,
+          confidenceLevel: 'LOW',
+          insights: ['RSI is 55: momentum is in the normal 30-70 range.'],
           dataSource: 'YFINANCE_NS',
           lastDataDate: '2026-11-27',
           predictedAt: '2026-11-28T10:15:00Z',
@@ -24,7 +26,7 @@ describe('Insights ML tab', () => {
         } } as never;
       }
       if (path.includes('/model-info')) {
-        return { data: { status: 'NOT_TRAINED' } } as never;
+        return { data: { modelVersion: 'v2', confidenceTiers: { test: { high: { accuracy: 0.45 }, low: { accuracy: 0.35 } } } } } as never;
       }
       return { data: { metrics: { totalReturnPct: 1, volatilityPct: 1, maxDrawdownPct: 1, dataPoints: 1 }, prices: [] } } as never;
     });
@@ -37,6 +39,9 @@ describe('Insights ML tab', () => {
     expect(screen.getByText(/Data: YFINANCE_NS/)).toBeInTheDocument();
     expect(screen.getByText(/latest session 2026-11-27/)).toBeInTheDocument();
     expect(screen.getByText(/Predicted at:/)).toBeInTheDocument();
+    expect(screen.getByText('Low confidence · weak signal')).toBeInTheDocument();
+    expect(await screen.findByText(/were right 35% of the time/)).toBeInTheDocument();
+    expect(screen.getByText(/RSI is 55/)).toBeInTheDocument();
     expect(screen.getByText('61.0%')).toBeInTheDocument();
     expect(screen.getByText('17.0%')).toBeInTheDocument();
     expect(screen.getByText('22.0%')).toBeInTheDocument();
