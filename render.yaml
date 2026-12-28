@@ -6,6 +6,7 @@ services:
   - type: web
     name: finquest-ml
     runtime: python
+    plan: free
     rootDir: ml
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn serve:app --host 0.0.0.0 --port $PORT
@@ -24,6 +25,7 @@ services:
   - type: web
     name: finquest-backend
     runtime: node
+    plan: free
     rootDir: backend
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
