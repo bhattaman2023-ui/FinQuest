@@ -37,13 +37,13 @@ simulatorRouter.get('/wallet', requireAuth, async (req: AuthRequest, res, next) 
 // ── GET /api/simulator/holdings ───────────────────────────────────
 simulatorRouter.get('/holdings', requireAuth, async (req: AuthRequest, res, next) => {
   try {
-    type HoldingRow = { symbol: string; quantity: number; avg_cost: string; close: string; data_source: string };
+    type HoldingRow = { symbol: string; quantity: number; avg_cost: string; close: string | null; data_source: string | null; trade_date: string | null };
     const { rows } = await query<HoldingRow>(
       `SELECT h.symbol, h.quantity, h.avg_cost,
-         hp.close, hp.data_source
+         hp.close, hp.data_source, hp.trade_date
        FROM holdings h
        LEFT JOIN (
-         SELECT DISTINCT ON (symbol) symbol, close, data_source
+         SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date
          FROM historical_prices ORDER BY symbol, trade_date DESC
        ) hp ON hp.symbol = h.symbol
        WHERE h.user_id=$1 AND h.quantity > 0`,
@@ -52,21 +52,22 @@ simulatorRouter.get('/holdings', requireAuth, async (req: AuthRequest, res, next
 
     const holdings = rows.map(h => {
       const avgCost     = parseFloat(h.avg_cost);
-      const currentPrice = parseFloat(h.close ?? '0');
+      const currentPrice = h.close === null ? null : parseFloat(h.close);
       const invested    = avgCost * h.quantity;
-      const currentVal  = currentPrice * h.quantity;
-      const pnl         = currentVal - invested;
-      const pnlPct      = invested > 0 ? (pnl / invested) * 100 : 0;
+      const currentVal  = currentPrice === null ? null : currentPrice * h.quantity;
+      const pnl         = currentVal === null ? null : currentVal - invested;
+      const pnlPct      = pnl === null ? null : invested > 0 ? (pnl / invested) * 100 : 0;
       return {
         symbol:       h.symbol,
         quantity:     h.quantity,
         avgCost,
         currentPrice,
         invested:     Math.round(invested * 100) / 100,
-        currentValue: Math.round(currentVal * 100) / 100,
-        unrealisedPnl: Math.round(pnl * 100) / 100,
-        unrealisedPnlPct: Math.round(pnlPct * 100) / 100,
-        priceType:    h.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        currentValue: currentVal === null ? null : Math.round(currentVal * 100) / 100,
+        unrealisedPnl: pnl === null ? null : Math.round(pnl * 100) / 100,
+        unrealisedPnlPct: pnlPct === null ? null : Math.round(pnlPct * 100) / 100,
+        priceType:    h.data_source === null ? 'UNAVAILABLE' : h.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        lastUpdated: h.trade_date === null ? null : new Date(h.trade_date).toISOString().slice(0, 10),
       };
     });
 
@@ -120,13 +121,21 @@ simulatorRouter.post('/orders', requireAuth, orderLimit, validate(OrderSchema), 
     }
 
     // Fetch price server-side — NEVER trust client price
+    const stock = await query<{ symbol: string }>(
+      `SELECT symbol FROM stocks WHERE symbol=$1 AND is_active=true`,
+      [symbol]
+    );
+    if (stock.rows.length === 0) {
+      throw createError(`Stock not found: ${symbol}`, 404, 'SYMBOL_NOT_FOUND');
+    }
+
     type PriceRow = { close: string; data_source: string };
     const pr = await query<PriceRow>(
       `SELECT close, data_source FROM historical_prices WHERE symbol=$1 ORDER BY trade_date DESC LIMIT 1`,
       [symbol]
     );
     if (pr.rows.length === 0) {
-      throw createError(`No price data for symbol: ${symbol}`, 404, 'SYMBOL_NOT_FOUND');
+      throw createError(`No verified market price is available for ${symbol}; no order was placed.`, 503, 'MARKET_DATA_UNAVAILABLE');
     }
     const price     = parseFloat(pr.rows[0].close);
     const total     = Math.round(price * quantity * 100) / 100;
@@ -242,7 +251,7 @@ async function takeSnapshot(userId: string) {
     if (!wr.rows.length) return;
     const cash = parseFloat(wr.rows[0].balance);
 
-    type HoldRow = { quantity: number; avg_cost: string; close: string };
+    type HoldRow = { quantity: number; avg_cost: string; close: string | null };
     const hr = await query<HoldRow>(
       `SELECT h.quantity, h.avg_cost, hp.close
        FROM holdings h
@@ -251,6 +260,7 @@ async function takeSnapshot(userId: string) {
        WHERE h.user_id=$1 AND h.quantity > 0`,
       [userId]
     );
+    if (hr.rows.some(h => h.close === null)) return;
 
     let invested = 0, currentVal = 0;
     for (const h of hr.rows) {

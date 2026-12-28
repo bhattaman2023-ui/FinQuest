@@ -9,7 +9,7 @@ export const marketRouter = Router();
 marketRouter.get('/ticker', async (_req, res, next) => {
   try {
     // Get latest price for each stock from historical_prices
-    type TickerRow = { symbol: string; close: string; prev_close: string; data_source: string; trade_date: string };
+    type TickerRow = { symbol: string; close: string; prev_close: string | null; data_source: string; trade_date: string };
     const { rows } = await query<TickerRow>(
       `SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date,
          LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close
@@ -19,12 +19,12 @@ marketRouter.get('/ticker', async (_req, res, next) => {
 
     const tickers = rows.map(r => {
       const close = parseFloat(r.close);
-      const prev  = parseFloat(r.prev_close ?? r.close);
-      const change = prev > 0 ? ((close - prev) / prev) * 100 : 0;
+      const prev = r.prev_close === null ? null : parseFloat(r.prev_close);
+      const change = prev !== null && prev > 0 ? Math.round(((close - prev) / prev) * 10000) / 100 : null;
       return {
         symbol: r.symbol,
         value:  close,
-        change: Math.round(change * 100) / 100,
+        change,
         type:   r.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
         lastUpdated: new Date(r.trade_date).toISOString().slice(0, 10),
       };
@@ -36,32 +36,36 @@ marketRouter.get('/ticker', async (_req, res, next) => {
 // ── GET /api/market/stocks ────────────────────────────────────────
 marketRouter.get('/stocks', requireAuth, async (_req, res, next) => {
   try {
-    type StockRow = { symbol: string; name: string; sector: string; close: string; prev_close: string; data_source: string; trade_date: string };
+    type StockRow = { symbol: string; name: string; sector: string; close: string | null; prev_close: string | null; data_source: string | null; trade_date: string | null };
     const { rows } = await query<StockRow>(
-      `SELECT s.symbol, s.name, s.sector,
-         hp.close, hp.data_source, hp.trade_date,
-         LAG(hp.close) OVER (PARTITION BY hp.symbol ORDER BY hp.trade_date) AS prev_close
+      `WITH ranked_prices AS (
+         SELECT symbol, close, data_source, trade_date,
+           LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
+           ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS latest_rank
+         FROM historical_prices
+       )
+       SELECT s.symbol, s.name, s.sector,
+         hp.close, hp.prev_close, hp.data_source, hp.trade_date
        FROM stocks s
-       JOIN (
-         SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date
-         FROM historical_prices ORDER BY symbol, trade_date DESC
-       ) hp ON hp.symbol = s.symbol
+       LEFT JOIN ranked_prices hp ON hp.symbol = s.symbol AND hp.latest_rank = 1
        WHERE s.is_active = true
        ORDER BY s.symbol`
     );
 
     res.json(rows.map(r => {
-      const close = parseFloat(r.close);
-      const prev  = parseFloat(r.prev_close ?? r.close);
-      const change = prev > 0 ? ((close - prev) / prev) * 100 : 0;
+      const close = r.close === null ? null : parseFloat(r.close);
+      const prev = r.prev_close === null ? null : parseFloat(r.prev_close);
+      const change = close !== null && prev !== null && prev > 0
+        ? Math.round(((close - prev) / prev) * 10000) / 100
+        : null;
       return {
         symbol:     r.symbol,
         name:       r.name,
         sector:     r.sector,
         price:      close,
-        change:     Math.round(change * 100) / 100,
-        priceType:  r.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
-        lastUpdated: r.trade_date,
+        change,
+        priceType:  r.data_source === null ? 'UNAVAILABLE' : r.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        lastUpdated: r.trade_date === null ? null : new Date(r.trade_date).toISOString().slice(0, 10),
       };
     }));
   } catch (err) { next(err); }
@@ -101,13 +105,14 @@ marketRouter.get('/stocks/:symbol', requireAuth, async (req, res, next) => {
 
     const latest = prices.at(-1);
     const prevDay = prices.at(-2);
-    const change = latest && prevDay ? ((latest.close - prevDay.close) / prevDay.close) * 100 : 0;
+    const change = latest && prevDay ? Math.round(((latest.close - prevDay.close) / prevDay.close) * 10000) / 100 : null;
 
     res.json({
       ...sr.rows[0],
-      price:    latest?.close ?? 0,
-      change:   Math.round(change * 100) / 100,
-      priceType: latest?.dataSource === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+      price:    latest?.close ?? null,
+      change,
+      priceType: latest ? latest.dataSource === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL' : 'UNAVAILABLE',
+      lastUpdated: latest ? new Date(latest.date).toISOString().slice(0, 10) : null,
       prices,
     });
   } catch (err) { next(err); }

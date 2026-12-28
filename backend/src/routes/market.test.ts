@@ -9,6 +9,7 @@ process.env.PGLITE_DATA_DIR = testDbPath;
 const request = require('supertest') as typeof import('supertest');
 const { pool, query } = require('../db/pool') as typeof import('../db/pool');
 const { default: app } = require('../index') as typeof import('../index');
+const { signToken } = require('../middleware/auth') as typeof import('../middleware/auth');
 
 describe('market ticker', () => {
   beforeAll(async () => {
@@ -38,8 +39,23 @@ describe('market ticker', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.tickers).toEqual([
-      { symbol: 'RELIANCE', value: 205, change: 0, type: 'HISTORICAL', lastUpdated: '2025-01-02' },
+      { symbol: 'RELIANCE', value: 205, change: null, type: 'HISTORICAL', lastUpdated: '2025-01-02' },
       { symbol: 'TCS', value: 105, change: 5, type: 'HISTORICAL', lastUpdated: '2025-01-02' },
     ]);
+  });
+
+  it('keeps the catalog searchable when prices are absent and reports unavailable prices', async () => {
+    await query(`INSERT INTO stocks (symbol, name, sector) VALUES ('INFY', 'Infosys', 'Technology')`);
+    const token = signToken({ sub: '00000000-0000-0000-0000-000000000001', email: 'test@example.invalid', displayName: 'Test', role: 'user' });
+
+    const list = await request(app).get('/api/market/stocks').set('Authorization', `Bearer ${token}`);
+    expect(list.status).toBe(200);
+    expect(list.body).toContainEqual(expect.objectContaining({
+      symbol: 'INFY', price: null, change: null, priceType: 'UNAVAILABLE', lastUpdated: null,
+    }));
+
+    const details = await request(app).get('/api/market/stocks/INFY').set('Authorization', `Bearer ${token}`);
+    expect(details.status).toBe(200);
+    expect(details.body).toEqual(expect.objectContaining({ price: null, change: null, priceType: 'UNAVAILABLE', prices: [] }));
   });
 });

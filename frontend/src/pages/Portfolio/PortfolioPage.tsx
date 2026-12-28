@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, LineChart, Line, XAxis, YAxis } from 'recharts';
 import api from '@/api/client';
+import useAuthStore from '@/store/authStore';
 import { formatINR, formatPercent, gainLossClass } from '@/lib/formatters';
 import { PageSpinner } from '@/components/ui/PageSpinner';
 import { ErrorState, EmptyState } from '@/components/ui/States';
@@ -8,23 +9,24 @@ import { ErrorState, EmptyState } from '@/components/ui/States';
 const SECTOR_COLORS = ['#B7791F', '#2F7D5B', '#1B6CA8', '#8B4513', '#6B4F8E', '#4A7C59', '#C0392B', '#2980B9'];
 
 export default function PortfolioPage() {
+  const { user } = useAuthStore();
   const { data: summary, isLoading, isError, refetch } = useQuery({
-    queryKey: ['portfolio-summary'],
+    queryKey: ['portfolio-summary', user?.id],
     queryFn: () => api.get('/portfolio/summary').then(r => r.data),
   });
   const { data: snapshots } = useQuery({
-    queryKey: ['portfolio-snapshots'],
+    queryKey: ['portfolio-snapshots', user?.id],
     queryFn: () => api.get('/portfolio/snapshots').then(r => r.data),
   });
   const { data: transactions } = useQuery({
-    queryKey: ['transactions'],
+    queryKey: ['transactions', user?.id],
     queryFn: () => api.get('/portfolio/transactions').then(r => r.data),
   });
 
   if (isLoading) return <PageSpinner />;
   if (isError) return <ErrorState message="Could not load portfolio." onRetry={refetch} />;
 
-  const hasActivity = summary?.holdings?.length > 0 || summary?.realisedPnl !== 0;
+  const hasActivity = summary?.holdings?.length > 0 || (transactions?.length ?? 0) > 0 || summary?.realisedPnl !== 0;
 
   return (
     <div style={{ padding: 'var(--space-8) var(--space-6)', maxWidth: 'var(--content-max)', margin: '0 auto' }}>
@@ -36,10 +38,10 @@ export default function PortfolioPage() {
       {/* KPI strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 'var(--space-4)', marginBottom: 'var(--space-8)' }}>
         {[
-          { label: 'Total Value', value: formatINR(summary?.totalValue ?? 0), sub: 'Cash + Holdings' },
+          { label: 'Total Value', value: summary?.totalValue == null ? 'Unavailable' : formatINR(summary.totalValue), sub: summary?.valuationComplete === false ? 'Market prices unavailable' : 'Cash + Holdings' },
           { label: 'Cash Balance', value: formatINR(summary?.cash ?? 0), sub: 'Available to invest' },
           { label: 'Amount Invested', value: formatINR(summary?.invested ?? 0), sub: 'At avg cost' },
-          { label: 'Unrealised P&L', value: formatINR(summary?.unrealisedPnl ?? 0), sub: formatPercent(summary?.returnPct ?? 0), cls: gainLossClass(summary?.unrealisedPnl ?? 0) },
+          { label: 'Unrealised P&L', value: summary?.unrealisedPnl == null ? 'Unavailable' : formatINR(summary.unrealisedPnl), sub: summary?.returnPct == null ? 'Market prices unavailable' : formatPercent(summary.returnPct), cls: summary?.unrealisedPnl == null ? undefined : gainLossClass(summary.unrealisedPnl) },
           { label: 'Realised P&L', value: formatINR(summary?.realisedPnl ?? 0), sub: 'From closed trades', cls: gainLossClass(summary?.realisedPnl ?? 0) },
         ].map(({ label, value, sub, cls }) => (
           <div key={label} style={{ padding: 'var(--space-5)', background: 'var(--color-surface)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)' }}>
@@ -86,14 +88,14 @@ export default function PortfolioPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {summary.holdings.map((h: { symbol: string; quantity: number; avgCost: number; price: number; pnl: number; pnlPct: number }) => (
+                    {summary.holdings.map((h: { symbol: string; quantity: number; avgCost: number; price: number | null; pnl: number | null; pnlPct: number | null; priceType: string; lastUpdated: string | null }) => (
                       <tr key={h.symbol} style={{ borderTop: '1px solid var(--color-hairline)' }}>
                         <td style={{ padding: 'var(--space-3) var(--space-4)', fontSize: 'var(--text-sm)', fontWeight: 700 }}>{h.symbol}</td>
                         <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{h.quantity}</td>
                         <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{formatINR(h.avgCost)}</td>
-                        <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{formatINR(h.price)}</td>
-                        <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={gainLossClass(h.pnl)}>{formatINR(h.pnl)}</td>
-                        <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={gainLossClass(h.pnlPct)}>{formatPercent(h.pnlPct)}</td>
+                        <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{h.price === null ? 'Unavailable' : formatINR(h.price)}</td>
+                        <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={h.pnl === null ? undefined : gainLossClass(h.pnl)}>{h.pnl === null ? 'Unavailable' : formatINR(h.pnl)}</td>
+                        <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={h.pnlPct === null ? undefined : gainLossClass(h.pnlPct)}>{h.pnlPct === null ? 'Unavailable' : formatPercent(h.pnlPct)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -156,7 +158,7 @@ export default function PortfolioPage() {
       )}
 
       <div style={{ marginTop: 'var(--space-6)', padding: 'var(--space-3) var(--space-4)', background: 'var(--color-sage)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
-        ⓘ P&L calculated using weighted average cost method. All prices are simulated. FINQUEST is an educational platform.
+        ⓘ P&L uses weighted average cost and the latest available historical closing prices. FINQUEST is an educational platform.
       </div>
     </div>
   );

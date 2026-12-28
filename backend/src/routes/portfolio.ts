@@ -15,40 +15,44 @@ portfolioRouter.get('/summary', requireAuth, async (req: AuthRequest, res, next)
     const cash = parseFloat(wr.rows[0]?.balance ?? '0');
 
     // Holdings
-    type HoldRow = { symbol: string; quantity: number; avg_cost: string; close: string; sector: string };
+    type HoldRow = { symbol: string; quantity: number; avg_cost: string; close: string | null; data_source: string | null; trade_date: string | null; sector: string | null };
     const hr = await query<HoldRow>(
-      `SELECT h.symbol, h.quantity, h.avg_cost, hp.close, s.sector
+      `SELECT h.symbol, h.quantity, h.avg_cost, hp.close, hp.data_source, hp.trade_date, s.sector
        FROM holdings h
-       LEFT JOIN (SELECT DISTINCT ON (symbol) symbol, close FROM historical_prices ORDER BY symbol, trade_date DESC) hp ON hp.symbol=h.symbol
+       LEFT JOIN (SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date FROM historical_prices ORDER BY symbol, trade_date DESC) hp ON hp.symbol=h.symbol
        LEFT JOIN stocks s ON s.symbol=h.symbol
        WHERE h.user_id=$1 AND h.quantity>0`,
       [userId]
     );
 
-    let invested = 0, currentVal = 0;
+    let invested = 0, pricedCurrentVal = 0;
     const holdingsDetail = hr.rows.map(h => {
       const avgCost = parseFloat(h.avg_cost);
-      const price   = parseFloat(h.close ?? h.avg_cost);
+      const price   = h.close === null ? null : parseFloat(h.close);
       const inv     = avgCost * h.quantity;
-      const cur     = price * h.quantity;
+      const cur     = price === null ? null : price * h.quantity;
       invested   += inv;
-      currentVal += cur;
+      if (cur !== null) pricedCurrentVal += cur;
       return {
         symbol:    h.symbol,
         quantity:  h.quantity,
         avgCost,
         price,
         invested:  Math.round(inv * 100) / 100,
-        currentValue: Math.round(cur * 100) / 100,
-        pnl:       Math.round((cur - inv) * 100) / 100,
-        pnlPct:    inv > 0 ? Math.round(((cur - inv) / inv) * 10000) / 100 : 0,
+        currentValue: cur === null ? null : Math.round(cur * 100) / 100,
+        pnl:       cur === null ? null : Math.round((cur - inv) * 100) / 100,
+        pnlPct:    cur === null ? null : inv > 0 ? Math.round(((cur - inv) / inv) * 10000) / 100 : 0,
         sector:    h.sector ?? 'Other',
+        priceType: h.data_source === null ? 'UNAVAILABLE' : h.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        lastUpdated: h.trade_date === null ? null : new Date(h.trade_date).toISOString().slice(0, 10),
       };
     });
 
-    const totalValue    = Math.round((cash + currentVal) * 100) / 100;
-    const unrealisedPnl = Math.round((currentVal - invested) * 100) / 100;
-    const returnPct     = invested > 0 ? Math.round((unrealisedPnl / invested) * 10000) / 100 : 0;
+    const valuationComplete = holdingsDetail.every(h => h.price !== null);
+    const currentValue = valuationComplete ? Math.round(pricedCurrentVal * 100) / 100 : null;
+    const totalValue = valuationComplete ? Math.round((cash + pricedCurrentVal) * 100) / 100 : null;
+    const unrealisedPnl = currentValue === null ? null : Math.round((currentValue - invested) * 100) / 100;
+    const returnPct = unrealisedPnl === null ? null : invested > 0 ? Math.round((unrealisedPnl / invested) * 10000) / 100 : 0;
 
     // Realised P&L from closed positions
     type RealRow = { total: string };
@@ -69,22 +73,23 @@ portfolioRouter.get('/summary', requireAuth, async (req: AuthRequest, res, next)
 
     // Sector allocation
     const sectorMap: Record<string, number> = {};
-    for (const h of holdingsDetail) {
-      sectorMap[h.sector] = (sectorMap[h.sector] ?? 0) + h.currentValue;
+    if (valuationComplete) for (const h of holdingsDetail) {
+      sectorMap[h.sector] = (sectorMap[h.sector] ?? 0) + (h.currentValue ?? 0);
     }
 
     res.json({
       cash:         Math.round(cash * 100) / 100,
       invested:     Math.round(invested * 100) / 100,
-      currentValue: Math.round(currentVal * 100) / 100,
+      currentValue,
       totalValue,
       unrealisedPnl,
       realisedPnl:  Math.round(realisedPnl * 100) / 100,
       returnPct,
+      valuationComplete,
       holdings:     holdingsDetail,
       sectorAllocation: Object.entries(sectorMap).map(([sector, value]) => ({
         sector, value: Math.round(value * 100) / 100,
-        pct: totalValue > 0 ? Math.round((value / totalValue) * 10000) / 100 : 0,
+        pct: totalValue !== null && totalValue > 0 ? Math.round((value / totalValue) * 10000) / 100 : 0,
       })),
     });
   } catch (err) { next(err); }

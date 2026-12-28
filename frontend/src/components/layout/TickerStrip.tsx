@@ -5,7 +5,7 @@ import styles from './TickerStrip.module.css';
 interface TickerItem {
   symbol: string;
   value: number;
-  change: number;
+  change: number | null;
   type: 'SIMULATED' | 'HISTORICAL' | 'LIVE';
   lastUpdated?: string;
 }
@@ -77,7 +77,8 @@ export default function TickerStrip() {
 }
 
 function TickerCell({ item }: { item: TickerItem }) {
-  const isGain = item.change >= 0;
+  const isGain = item.change !== null && item.change >= 0;
+  const changeText = item.change === null ? '—' : `${isGain ? '▲' : '▼'} ${Math.abs(item.change).toFixed(2)}%`;
 
   return (
     <span className={styles.cell}>
@@ -86,10 +87,10 @@ function TickerCell({ item }: { item: TickerItem }) {
         {item.value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
       </span>
       <span
-        className={`${styles.change} tabular ${isGain ? styles.gain : styles.loss}`}
-        aria-label={`${isGain ? 'up' : 'down'} ${Math.abs(item.change)}%`}
+        className={`${styles.change} tabular ${item.change === null ? '' : isGain ? styles.gain : styles.loss}`}
+        aria-label={item.change === null ? 'daily change unavailable' : `${isGain ? 'up' : 'down'} ${Math.abs(item.change)}%`}
       >
-        {isGain ? '▲' : '▼'} {Math.abs(item.change).toFixed(2)}%
+        {changeText}
       </span>
       <span
         className={styles.dataType}
@@ -101,7 +102,7 @@ function TickerCell({ item }: { item: TickerItem }) {
       >
         {item.type}
       </span>
-      <span className={styles.sep} aria-hidden="true">•</span>
+      <span className={styles.sep} aria-hidden="true">·</span>
     </span>
   );
 }

@@ -3,14 +3,16 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, TrendingUp, TrendingDown, Search } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 import api from '@/api/client';
+import useAuthStore from '@/store/authStore';
 import { formatINR, formatPercent, gainLossClass } from '@/lib/formatters';
 import { PageSpinner } from '@/components/ui/PageSpinner';
 import { ErrorState } from '@/components/ui/States';
 
-type Stock = { symbol: string; name: string; sector: string; price: number; change: number; priceType: string };
-type Holding = { symbol: string; quantity: number; avgCost: number; currentPrice: number; unrealisedPnl: number; unrealisedPnlPct: number; priceType: string };
+type Stock = { symbol: string; name: string; sector: string; price: number | null; change: number | null; priceType: 'HISTORICAL' | 'SIMULATED' | 'UNAVAILABLE'; lastUpdated: string | null };
+type Holding = { symbol: string; quantity: number; avgCost: number; currentPrice: number | null; unrealisedPnl: number | null; unrealisedPnlPct: number | null; priceType: string; lastUpdated: string | null };
 
 export default function SimulatorPage() {
+  const { user } = useAuthStore();
   const [selected, setSelected] = useState<Stock | null>(null);
   const [search, setSearch] = useState('');
 
@@ -19,8 +21,8 @@ export default function SimulatorPage() {
     queryFn: () => api.get('/market/stocks').then(r => r.data),
     refetchInterval: 60_000,
   });
-  const { data: wallet } = useQuery({ queryKey: ['wallet'], queryFn: () => api.get('/simulator/wallet').then(r => r.data) });
-  const { data: holdings } = useQuery<Holding[]>({ queryKey: ['holdings'], queryFn: () => api.get('/simulator/holdings').then(r => r.data) });
+  const { data: wallet } = useQuery({ queryKey: ['wallet', user?.id], queryFn: () => api.get('/simulator/wallet').then(r => r.data) });
+  const { data: holdings } = useQuery<Holding[]>({ queryKey: ['holdings', user?.id], queryFn: () => api.get('/simulator/holdings').then(r => r.data) });
 
   if (isLoading) return <PageSpinner />;
   if (isError) return <ErrorState message="Could not load market data." onRetry={refetch} />;
@@ -81,9 +83,9 @@ export default function SimulatorPage() {
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>{s.sector}</div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--color-ink)' }}>{formatINR(s.price)}</div>
-                  <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }} className={gainLossClass(s.change)}>
-                    {s.change >= 0 ? '▲' : '▼'} {Math.abs(s.change).toFixed(2)}%
+                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: 'var(--color-ink)' }}>{s.price === null ? 'Unavailable' : formatINR(s.price)}</div>
+                  <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }} className={s.change === null ? undefined : gainLossClass(s.change)}>
+                    {s.change === null ? '—' : `${s.change >= 0 ? '▲' : '▼'} ${Math.abs(s.change).toFixed(2)}%`}
                   </div>
                 </div>
               </button>
@@ -120,9 +122,9 @@ export default function SimulatorPage() {
                   <td style={{ padding: 'var(--space-3) var(--space-4)', fontSize: 'var(--text-sm)', fontWeight: 700 }}>{h.symbol}</td>
                   <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{h.quantity}</td>
                   <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{formatINR(h.avgCost)}</td>
-                  <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{formatINR(h.currentPrice)}</td>
-                  <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={gainLossClass(h.unrealisedPnl)}>{formatINR(h.unrealisedPnl)}</td>
-                  <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={gainLossClass(h.unrealisedPnlPct)}>{formatPercent(h.unrealisedPnlPct)}</td>
+                  <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{h.currentPrice === null ? 'Unavailable' : formatINR(h.currentPrice)}</td>
+                  <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={h.unrealisedPnl === null ? undefined : gainLossClass(h.unrealisedPnl)}>{h.unrealisedPnl === null ? 'Unavailable' : formatINR(h.unrealisedPnl)}</td>
+                  <td style={{ padding: 'var(--space-3) var(--space-4)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={h.unrealisedPnlPct === null ? undefined : gainLossClass(h.unrealisedPnlPct)}>{h.unrealisedPnlPct === null ? 'Unavailable' : formatPercent(h.unrealisedPnlPct)}</td>
                 </tr>
               ))}
             </tbody>
@@ -135,6 +137,7 @@ export default function SimulatorPage() {
 
 function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { balance: number } | undefined; holdings: Holding[] }) {
   const qc = useQueryClient();
+  const { user } = useAuthStore();
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
   const [qty, setQty] = useState('1');
   const [orderMsg, setOrderMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -149,9 +152,9 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
     onSuccess: () => {
       setOrderMsg({ type: 'success', text: `${side} order for ${qty} × ${stock.symbol} executed!` });
       setQty('1');
-      qc.invalidateQueries({ queryKey: ['wallet'] });
-      qc.invalidateQueries({ queryKey: ['holdings'] });
-      qc.invalidateQueries({ queryKey: ['portfolio-summary'] });
+      qc.invalidateQueries({ queryKey: ['wallet', user?.id] });
+      qc.invalidateQueries({ queryKey: ['holdings', user?.id] });
+      qc.invalidateQueries({ queryKey: ['portfolio-summary', user?.id] });
       setTimeout(() => setOrderMsg(null), 4000);
     },
     onError: (err: { response?: { data?: { message?: string } } }) => {
@@ -160,7 +163,11 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
   });
 
   const quantity = parseInt(qty, 10);
-  const orderTotal = isFinite(quantity) && quantity > 0 ? stock.price * quantity : 0;
+  const price = detail ? detail.price as number | null : stock.price;
+  const change = detail ? detail.change as number | null : stock.change;
+  const priceType = (detail?.priceType as Stock['priceType'] | undefined) ?? stock.priceType;
+  const lastUpdated = (detail?.lastUpdated as string | null | undefined) ?? stock.lastUpdated;
+  const orderTotal = price !== null && isFinite(quantity) && quantity > 0 ? price * quantity : null;
   const currentHolding = holdings.find(h => h.symbol === stock.symbol);
 
   // Build chart data from last 60 prices
@@ -174,14 +181,14 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-1)' }}>
               <h2 style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-2xl)', fontWeight: 500 }}>{stock.symbol}</h2>
-              <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-accent)', border: '1px solid var(--color-accent)', padding: '2px 6px', borderRadius: 2 }}>SIMULATED</span>
+              <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--color-accent)', border: '1px solid var(--color-accent)', padding: '2px 6px', borderRadius: 2 }}>{priceType}</span>
             </div>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-muted)' }}>{stock.name} · {stock.sector}</div>
           </div>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-2xl)', fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>{formatINR(stock.price)}</div>
-            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }} className={gainLossClass(stock.change)}>
-              {stock.change >= 0 ? <TrendingUp size={12} style={{ display: 'inline' }} /> : <TrendingDown size={12} style={{ display: 'inline' }} />} {formatPercent(stock.change)}
+            <div style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-2xl)', fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>{price === null ? 'Unavailable' : formatINR(price)}</div>
+            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }} className={change === null ? undefined : gainLossClass(change)}>
+              {change === null ? 'Daily change unavailable' : <>{change >= 0 ? <TrendingUp size={12} style={{ display: 'inline' }} /> : <TrendingDown size={12} style={{ display: 'inline' }} />} {formatPercent(change)}</>}
             </div>
           </div>
         </div>
@@ -199,7 +206,13 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
             </ResponsiveContainer>
           </div>
         )}
-        <p style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', textAlign: 'center' }}>Synthetic prices · Educational only · Not real NSE data</p>
+        <p style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', textAlign: 'center' }}>
+          {priceType === 'HISTORICAL'
+            ? `Historical closing prices, not live quotes${lastUpdated ? ` · last updated ${lastUpdated}` : ''}`
+            : priceType === 'SIMULATED'
+              ? 'Synthetic prices · Educational only · Not real NSE data'
+              : 'Verified price history unavailable; orders are disabled.'}
+        </p>
       </div>
 
       {/* Order panel */}
@@ -209,7 +222,7 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
         {/* Virtual cash */}
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-sm)', marginBottom: 'var(--space-4)', padding: 'var(--space-3)', background: 'var(--color-bg)', borderRadius: 'var(--radius-md)' }}>
           <span style={{ color: 'var(--color-muted)' }}>Virtual Cash Available</span>
-          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatINR(wallet?.balance ?? 0)}</strong>
+          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{wallet ? formatINR(wallet.balance) : 'Unavailable'}</strong>
         </div>
 
         {currentHolding && (
@@ -234,7 +247,7 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
 
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-sm)', padding: 'var(--space-3)', background: 'var(--color-bg)', borderRadius: 'var(--radius-md)', marginBottom: 'var(--space-4)' }}>
           <span style={{ color: 'var(--color-muted)' }}>Order value</span>
-          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{formatINR(orderTotal)}</strong>
+          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{orderTotal === null ? 'Unavailable' : formatINR(orderTotal)}</strong>
         </div>
 
         {orderMsg && (
@@ -244,11 +257,11 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
         )}
 
         <button
-          disabled={!quantity || quantity < 1 || orderMutation.isPending}
+          disabled={!quantity || quantity < 1 || orderTotal === null || orderMutation.isPending}
           onClick={() => orderMutation.mutate({ symbol: stock.symbol, side, quantity })}
-          style={{ width: '100%', padding: 'var(--space-3)', background: side === 'BUY' ? 'var(--color-gain)' : 'var(--color-loss)', color: '#fff', border: 'none', borderRadius: 'var(--radius-md)', fontSize: 'var(--text-sm)', fontWeight: 700, cursor: quantity >= 1 ? 'pointer' : 'not-allowed', opacity: (quantity < 1 || orderMutation.isPending) ? 0.6 : 1 }}
+          style={{ width: '100%', padding: 'var(--space-3)', background: side === 'BUY' ? 'var(--color-gain)' : 'var(--color-loss)', color: '#fff', border: 'none', borderRadius: 'var(--radius-md)', fontSize: 'var(--text-sm)', fontWeight: 700, cursor: quantity >= 1 && orderTotal !== null ? 'pointer' : 'not-allowed', opacity: (quantity < 1 || orderTotal === null || orderMutation.isPending) ? 0.6 : 1 }}
         >
-          {orderMutation.isPending ? 'Placing Order…' : `${side} ${qty || 0} × ${stock.symbol}`}
+          {orderMutation.isPending ? 'Placing Order…' : orderTotal === null ? 'Market data unavailable' : `${side} ${qty || 0} × ${stock.symbol}`}
         </button>
 
         <p style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', textAlign: 'center', marginTop: 'var(--space-3)' }}>

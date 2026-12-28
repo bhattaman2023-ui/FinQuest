@@ -11,7 +11,7 @@ export default function HomePage() {
   const { user } = useAuthStore();
 
   const { data: portfolio, isLoading: portLoading, isError: portError, refetch } = useQuery({
-    queryKey: ['portfolio-summary'],
+    queryKey: ['portfolio-summary', user?.id],
     queryFn: () => api.get('/portfolio/summary').then(r => r.data),
     retry: 1,
   });
@@ -96,19 +96,19 @@ function OnboardingState() {
 }
 
 function DashboardContent({ portfolio, gamification, courses }: { portfolio: Record<string, unknown>; gamification: Record<string, unknown> | undefined; courses: Array<Record<string, unknown>> | undefined }) {
-  const totalValue    = portfolio?.totalValue as number ?? 0;
+  const totalValue    = portfolio?.totalValue as number | null;
   const cash          = portfolio?.cash as number ?? 0;
-  const unrealisedPnl = portfolio?.unrealisedPnl as number ?? 0;
-  const returnPct     = portfolio?.returnPct as number ?? 0;
+  const unrealisedPnl = portfolio?.unrealisedPnl as number | null;
+  const returnPct     = portfolio?.returnPct as number | null;
 
   return (
     <div style={{ display: 'grid', gap: 'var(--space-8)' }}>
       {/* KPI strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 'var(--space-4)' }}>
         {[
-          { label: 'Portfolio Value', value: formatINR(totalValue), sub: 'Total' },
+          { label: 'Portfolio Value', value: totalValue === null ? 'Unavailable' : formatINR(totalValue), sub: totalValue === null ? 'Market prices unavailable' : 'Total' },
           { label: 'Cash Available', value: formatINR(cash), sub: 'Virtual' },
-          { label: 'Unrealised P&L', value: formatINR(unrealisedPnl), sub: formatPercent(returnPct), valClass: gainLossClass(unrealisedPnl) },
+          { label: 'Unrealised P&L', value: unrealisedPnl === null ? 'Unavailable' : formatINR(unrealisedPnl), sub: returnPct === null ? 'Market prices unavailable' : formatPercent(returnPct), valClass: unrealisedPnl === null ? undefined : gainLossClass(unrealisedPnl) },
           { label: 'Level / XP', value: `Lv ${gamification?.level ?? 1}`, sub: `${gamification?.totalXp ?? 0} XP` },
         ].map(({ label, value, sub, valClass }) => (
           <div key={label} style={{ padding: 'var(--space-5)', background: 'var(--color-surface)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)' }}>
@@ -143,9 +143,9 @@ function DashboardContent({ portfolio, gamification, courses }: { portfolio: Rec
                   <td style={{ padding: 'var(--space-3) var(--space-5)', fontSize: 'var(--text-sm)', fontWeight: 600 }}>{h.symbol as string}</td>
                   <td style={{ padding: 'var(--space-3) var(--space-5)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{h.quantity as number}</td>
                   <td style={{ padding: 'var(--space-3) var(--space-5)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{formatINR(h.avgCost as number)}</td>
-                  <td style={{ padding: 'var(--space-3) var(--space-5)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{formatINR(h.currentPrice as number)}</td>
-                  <td style={{ padding: 'var(--space-3) var(--space-5)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={gainLossClass(h.unrealisedPnl as number)}>
-                    {formatINR(h.unrealisedPnl as number)} ({formatPercent(h.unrealisedPnlPct as number)})
+                  <td style={{ padding: 'var(--space-3) var(--space-5)', textAlign: 'right', fontSize: 'var(--text-sm)' }}>{h.price == null ? 'Unavailable' : formatINR(h.price as number)}</td>
+                  <td style={{ padding: 'var(--space-3) var(--space-5)', textAlign: 'right', fontSize: 'var(--text-sm)', fontWeight: 600 }} className={h.pnl == null ? undefined : gainLossClass(h.pnl as number)}>
+                    {h.pnl == null ? 'Unavailable' : `${formatINR(h.pnl as number)} (${formatPercent(h.pnlPct as number)})`}
                   </td>
                 </tr>
               ))}
@@ -174,7 +174,7 @@ function DashboardContent({ portfolio, gamification, courses }: { portfolio: Rec
       )}
 
       <div style={{ padding: 'var(--space-3) var(--space-4)', background: 'var(--color-sage)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--text-xs)', color: 'var(--color-muted)' }}>
-        ⓘ All prices and portfolio values are simulated. FINQUEST is an educational platform — not financial advice.
+        ⓘ Portfolio values use latest available historical closing prices. FINQUEST is an educational platform — not financial advice.
       </div>
     </div>
   );
