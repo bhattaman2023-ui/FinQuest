@@ -7,10 +7,12 @@ downloaded and passed validation.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import logging
 import math
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -34,6 +36,7 @@ REQUIRED_PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Volume")
 PRICE_QUANTUM = Decimal("0.01")
 LOG = logging.getLogger("finquest.ingest")
 _POSTGRES_URL_PATTERN = re.compile(r"(?:postgres(?:ql)?://)\S+", re.IGNORECASE)
+_YF_CACHE: tempfile.TemporaryDirectory | None = None
 
 UPSERT_SQL = """
 INSERT INTO historical_prices
@@ -166,6 +169,8 @@ def validate_history(
     if duplicate_dates.any():
         duplicates = sorted({str(day) for day, duplicate in zip(parsed_dates, duplicate_dates) if duplicate})
         raise IngestionError(f"Duplicate Yahoo Finance dates for {symbol}: {duplicates[:5]}")
+    if parsed_dates != sorted(parsed_dates):
+        raise IngestionError(f"Yahoo Finance dates are not chronological for {symbol}")
     out_of_range = [day for day in parsed_dates if day < start_date or day >= end_date_exclusive]
     if out_of_range:
         raise IngestionError(
@@ -175,12 +180,51 @@ def validate_history(
     numeric = {}
     for column in REQUIRED_PRICE_COLUMNS:
         values = pd.to_numeric(frame[column], errors="coerce").to_numpy(dtype=float)
-        if pd.isna(values).any() or not np.isfinite(values).all():
-            raise IngestionError(f"Missing or non-finite {column} values for {symbol}")
         numeric[column] = values
+
+    nonfinite_rows = [
+        index for index in range(len(frame))
+        if any(not np.isfinite(numeric[column][index]) for column in REQUIRED_PRICE_COLUMNS)
+    ]
+    rejected_tail_index = None
+    if nonfinite_rows:
+        # Yahoo may publish a latest daily bar before its close is finalized.
+        # Drop only one trailing row containing NaN/missing values. Any bad
+        # historical row, multiple bad rows, or infinity remains a hard error.
+        last_index = len(frame) - 1
+        trailing_missing_only = (
+            nonfinite_rows == [last_index]
+            and parsed_dates[last_index] == max(parsed_dates)
+            and any(pd.isna(numeric[column][last_index]) for column in REQUIRED_PRICE_COLUMNS)
+            and all(np.isnan(numeric[column][last_index]) or np.isfinite(numeric[column][last_index])
+                    for column in REQUIRED_PRICE_COLUMNS)
+        )
+        if not trailing_missing_only:
+            rejected_details = [
+                f"{parsed_dates[index].isoformat()} ({','.join(column for column in REQUIRED_PRICE_COLUMNS if not np.isfinite(numeric[column][index]))})"
+                for index in nonfinite_rows
+            ]
+            LOG.error(
+                "%s: downloaded=%d rejected=%d accepted=0; incomplete/non-finite rows at %s; ticker rejected",
+                symbol, len(frame), len(nonfinite_rows), rejected_details,
+            )
+            raise IngestionError(
+                f"Missing or non-finite {', '.join(sorted({column for index in nonfinite_rows for column in REQUIRED_PRICE_COLUMNS if not np.isfinite(numeric[column][index])}))} values for {symbol} on {', '.join(rejected_details)}"
+            )
+        rejected_tail_index = last_index
+        missing_columns = [
+            column for column in REQUIRED_PRICE_COLUMNS
+            if pd.isna(numeric[column][last_index])
+        ]
+        LOG.warning(
+            "%s: rejecting incomplete trailing Yahoo row on %s; missing/non-finite fields=%s",
+            symbol, parsed_dates[last_index], ",".join(missing_columns),
+        )
 
     bars = []
     for index, trade_date in enumerate(parsed_dates):
+        if index == rejected_tail_index:
+            continue
         try:
             prices = {
                 name.lower(): Decimal(str(numeric[name][index])).quantize(
@@ -239,6 +283,7 @@ def download_all_symbols(
     start_dates: dict[str, date],
     end_date_exclusive: date,
     ticker_factory: Callable | None = None,
+    report: dict[str, dict] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, list[PriceBar]]:
     """Download and validate every configured ticker before any database write."""
@@ -253,8 +298,15 @@ def download_all_symbols(
         raise IngestionError("data.request_delay_seconds must be a finite non-negative number")
     mode = adjustment_mode(config)
     if ticker_factory is None:
+        global _YF_CACHE
         import yfinance as yf
 
+        # yfinance's timezone cache defaults to a user-profile SQLite path that
+        # may not be writable in local shells or Render containers. Keep it in
+        # a private temporary directory for this process.
+        _YF_CACHE = tempfile.TemporaryDirectory(prefix="finquest-yfinance-")
+        yf.set_tz_cache_location(_YF_CACHE.name)
+        atexit.register(_YF_CACHE.cleanup)
         yf.config.debug.hide_exceptions = False
         ticker_factory = yf.Ticker
 
@@ -274,12 +326,28 @@ def download_all_symbols(
             )
         except Exception as exc:
             raise IngestionError(_yahoo_error_message(configured_symbol, exc)) from exc
-        downloaded[symbol] = validate_history(
+        bars = validate_history(
             history,
             symbol=symbol,
             start_date=start,
             end_date_exclusive=end_date_exclusive,
         )
+        downloaded[symbol] = bars
+        first_date = min(bar.trade_date for bar in bars)
+        latest_date = max(bar.trade_date for bar in bars)
+        rejected = len(history) - len(bars)
+        LOG.info(
+            "%s: downloaded=%d rejected=%d accepted=%d accepted_range=%s..%s latest_valid=%s",
+            symbol, len(history), rejected, len(bars), first_date, latest_date, latest_date,
+        )
+        if report is not None:
+            report[symbol] = {
+                "downloaded": len(history),
+                "rejected": rejected,
+                "accepted": len(bars),
+                "first_valid_date": first_date.isoformat(),
+                "latest_valid_date": latest_date.isoformat(),
+            }
         if delay and index < len(symbols) - 1:
             sleep_fn(delay)
     return downloaded
@@ -344,6 +412,37 @@ def upsert_real_prices(connection, records: Iterable[PriceBar], adjustment: str)
     return len(returned)
 
 
+def inspect_upsert_plan(connection, records: Iterable[PriceBar], adjustment: str) -> dict:
+    """Count inserts, safe updates, and guarded conflicts without writing."""
+    records_by_symbol: dict[str, list[PriceBar]] = {}
+    for bar in records:
+        records_by_symbol.setdefault(bar.symbol, []).append(bar)
+
+    plan = {"inserts": 0, "updates": 0, "conflicts": 0, "by_symbol": {}}
+    with connection.cursor() as cursor:
+        for symbol, bars in records_by_symbol.items():
+            dates = [bar.trade_date for bar in bars]
+            cursor.execute(
+                "SELECT trade_date, data_source, price_adjustment FROM historical_prices "
+                "WHERE symbol=%s AND trade_date = ANY(%s::date[])",
+                (symbol, dates),
+            )
+            existing = {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
+            symbol_plan = {"inserts": 0, "updates": 0, "conflicts": 0}
+            for bar in bars:
+                row = existing.get(bar.trade_date)
+                if row is None:
+                    symbol_plan["inserts"] += 1
+                elif row[0] == SYNTHETIC_SOURCE or (row[0] == YAHOO_SOURCE and row[1] == adjustment):
+                    symbol_plan["updates"] += 1
+                else:
+                    symbol_plan["conflicts"] += 1
+            plan["by_symbol"][symbol] = symbol_plan
+            for key in ("inserts", "updates", "conflicts"):
+                plan[key] += symbol_plan[key]
+    return plan
+
+
 def run_ingestion(
     *,
     config: dict,
@@ -390,6 +489,8 @@ def run_ingestion(
         stage = "checking existing Yahoo Finance rows"
         read_connection = connect_factory(database_url)
         try:
+            if hasattr(read_connection, "set_session"):
+                read_connection.set_session(readonly=True)
             with read_connection:
                 start_dates = _load_incremental_start_dates(
                     read_connection,
@@ -409,13 +510,39 @@ def run_ingestion(
             start_dates=start_dates,
             end_date_exclusive=end_date,
             ticker_factory=ticker_factory,
+            report=(coverage := {}),
             sleep_fn=sleep_fn,
         )
         flattened = [bar for symbol in symbols for bar in downloaded[symbol]]
         counts = {symbol: len(downloaded[symbol]) for symbol in symbols}
+        plan_connection = connect_factory(database_url)
+        try:
+            if hasattr(plan_connection, "set_session"):
+                plan_connection.set_session(readonly=True)
+            with plan_connection:
+                plan = inspect_upsert_plan(plan_connection, flattened, adjustment)
+        finally:
+            plan_connection.close()
+
+        if plan["conflicts"]:
+            raise IngestionError(
+                f"Dry-run plan found {plan['conflicts']} row(s) blocked by existing source or adjustment conflicts; no rows were written"
+            )
+        summary = {
+            "rows_downloaded": sum(item["downloaded"] for item in coverage.values()),
+            "rows_rejected": sum(item["rejected"] for item in coverage.values()),
+            "rows_accepted": len(flattened),
+            "rows_by_symbol": counts,
+            "coverage_by_symbol": coverage,
+            "planned_database_changes": plan,
+        }
         if dry_run:
-            LOG.info("Dry run: validated %d Yahoo rows; no price rows were written", len(flattened))
-            return {"rows_validated": len(flattened), "rows_upserted": 0, "rows_by_symbol": counts}
+            LOG.info(
+                "Dry run: downloaded=%d rejected=%d accepted=%d planned_inserts=%d planned_updates=%d; no price rows were written",
+                summary["rows_downloaded"], summary["rows_rejected"], summary["rows_accepted"],
+                plan["inserts"], plan["updates"],
+            )
+            return {**summary, "rows_validated": len(flattened), "rows_upserted": 0}
 
         stage = f"upserting {len(flattened)} validated rows"
         write_connection = connect_factory(database_url)
@@ -425,7 +552,7 @@ def run_ingestion(
         finally:
             write_connection.close()
         LOG.info("Committed %d Yahoo rows for %d configured symbols", applied, len(symbols))
-        return {"rows_validated": len(flattened), "rows_upserted": applied, "rows_by_symbol": counts}
+        return {**summary, "rows_validated": len(flattened), "rows_upserted": applied}
     except IngestionError:
         raise
     except Exception as exc:

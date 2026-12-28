@@ -40,7 +40,7 @@ def test_validation_normalizes_valid_ohlcv_and_checks_date_range():
 
 @pytest.mark.parametrize("frame, message", [
     (pd.DataFrame(), "no rows"),
-    (history_frame().assign(Volume=[100, np.nan]), "Missing or non-finite Volume"),
+    (history_frame().assign(Volume=[np.nan, 200]), "Missing or non-finite Volume values.*2024-01-02"),
     (history_frame().assign(Volume=[-1, 200]), "non-negative PostgreSQL BIGINT"),
     (history_frame().assign(Volume=[2**63, 200]), "PostgreSQL BIGINT"),
     (history_frame().assign(High=[8, 13]), "High is below"),
@@ -60,6 +60,29 @@ def test_validation_rejects_duplicate_and_out_of_range_dates():
         ingestion.validate_history(duplicate, symbol="AAA", start_date=date(2024, 1, 1), end_date_exclusive=date(2024, 2, 1))
     with pytest.raises(ingestion.IngestionError, match="outside"):
         ingestion.validate_history(history_frame(), symbol="AAA", start_date=date(2024, 1, 3), end_date_exclusive=date(2024, 2, 1))
+
+
+def test_validation_drops_only_one_incomplete_trailing_yahoo_row():
+    frame = pd.DataFrame({
+        "Open": [10, 11, 12], "High": [12, 13, 14], "Low": [9, 10, 11],
+        "Close": [11, 12, np.nan], "Volume": [100, 200, 300],
+    }, index=pd.DatetimeIndex(["2024-01-02", "2024-01-03", "2024-01-04"], name="Date"))
+
+    bars = ingestion.validate_history(
+        frame, symbol="AAA", start_date=date(2024, 1, 1),
+        end_date_exclusive=date(2024, 2, 1),
+    )
+
+    assert [bar.trade_date for bar in bars] == [date(2024, 1, 2), date(2024, 1, 3)]
+
+
+def test_validation_rejects_incomplete_interior_row_instead_of_silently_shifting_history():
+    frame = history_frame().assign(Close=[np.nan, 12.0])
+    with pytest.raises(ingestion.IngestionError, match="Missing or non-finite Close values.*2024-01-02"):
+        ingestion.validate_history(
+            frame, symbol="AAA", start_date=date(2024, 1, 1),
+            end_date_exclusive=date(2024, 2, 1),
+        )
 
 
 def test_download_uses_configured_dates_adjustment_and_pacing():
@@ -86,6 +109,30 @@ def test_download_uses_configured_dates_adjustment_and_pacing():
         "start": "2024-01-01", "end": "2024-02-01", "auto_adjust": True, "raise_errors": True,
     }
     assert delays == [0.2]
+
+
+def test_download_reports_downloaded_rejected_accepted_and_coverage_per_symbol():
+    frame = pd.DataFrame({
+        "Open": [10, 11, 12], "High": [12, 13, 14], "Low": [9, 10, 11],
+        "Close": [11, 12, np.nan], "Volume": [100, 200, 300],
+    }, index=pd.DatetimeIndex(["2024-01-02", "2024-01-03", "2024-01-04"], name="Date"))
+    report = {}
+
+    class Ticker:
+        def history(self, **_kwargs):
+            return frame
+
+    bars = ingestion.download_all_symbols(
+        config={"symbols": ["AAA.NS"], "data": {"source": "yfinance", "request_delay_seconds": 0}},
+        start_dates={"AAA": date(2024, 1, 1)}, end_date_exclusive=date(2024, 2, 1),
+        ticker_factory=lambda _symbol: Ticker(), report=report,
+    )
+
+    assert len(bars["AAA"]) == 2
+    assert report["AAA"] == {
+        "downloaded": 3, "rejected": 1, "accepted": 2,
+        "first_valid_date": "2024-01-02", "latest_valid_date": "2024-01-03",
+    }
 
 
 def test_download_error_stops_without_synthetic_fallback():
@@ -164,6 +211,41 @@ def test_upsert_target_columns_match_execute_values_tuple_width(monkeypatch):
     assert len(target_columns) == len(captured["values"][0]) == 9
     assert "ingested_at" not in target_columns  # PostgreSQL supplies its NOW() default.
     assert captured["values"][0][-2:] == (ingestion.YAHOO_SOURCE, "auto")
+
+
+def test_upsert_plan_counts_inserts_updates_and_guarded_conflicts_without_writing():
+    bars = [
+        ingestion.PriceBar("AAA", date(2024, 1, day), *[Decimal("10.00"), Decimal("12.00"), Decimal("9.00"), Decimal("11.00")], 100)
+        for day in (2, 3, 4)
+    ]
+
+    class Cursor:
+        def execute(self, _sql, _params):
+            pass
+
+        def fetchall(self):
+            return [
+                (date(2024, 1, 2), "SYNTHETIC_SAMPLE", "not_applicable"),
+                (date(2024, 1, 3), "OTHER_SOURCE", "auto"),
+            ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    plan = ingestion.inspect_upsert_plan(Connection(), bars, "auto")
+    assert plan == {
+        "inserts": 1,
+        "updates": 1,
+        "conflicts": 1,
+        "by_symbol": {"AAA": {"inserts": 1, "updates": 1, "conflicts": 1}},
+    }
 
 
 def test_postgres_error_diagnostic_is_useful_and_redacts_connection_urls():
@@ -246,7 +328,7 @@ def test_write_failure_rolls_back_and_reports_database_context(monkeypatch):
             connect_factory=connect_factory,
             sleep_fn=lambda _delay: None,
         )
-    assert states == ["commit", "rollback"]
+    assert states == ["commit", "commit", "rollback"]
 
 
 @pytest.mark.skipif(not os.environ.get("FINQUEST_TEST_DATABASE_URL"), reason="dedicated PostgreSQL test URL not configured")
