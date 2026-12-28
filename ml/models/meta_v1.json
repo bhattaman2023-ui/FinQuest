@@ -1,0 +1,57 @@
+{
+  "model_version": "v1",
+  "trained_at": "2026-11-27T17:59:48.073761+00:00",
+  "train_start": "2019-03-13",
+  "train_end": "2023-10-13",
+  "test_start": "2023-10-23",
+  "test_end": "2024-12-20",
+  "train_rows": 9080,
+  "test_rows": 2288,
+  "data_source": "YFINANCE_NS",
+  "feature_list": [
+    "daily_return",
+    "rsi",
+    "macd",
+    "macd_signal",
+    "macd_hist",
+    "volatility",
+    "volume_change",
+    "ma_5_ratio",
+    "ma_10_ratio",
+    "ma_20_ratio",
+    "ma_50_ratio"
+  ],
+  "label_config": {
+    "horizon_days": 5,
+    "up_threshold": 0.02,
+    "down_threshold": -0.02
+  },
+  "test_accuracy": 0.5297,
+  "macro_f1": 0.2318,
+  "baseline_accuracy": 0.5293,
+  "beats_baseline": true,
+  "calibrated": true,
+  "class_distribution": {
+    "SIDEWAYS": 4252,
+    "UP": 2750,
+    "DOWN": 2078
+  },
+  "feature_importances": {
+    "daily_return": 0.05071763166480612,
+    "rsi": 0.09505143306199423,
+    "macd": 0.09248608896898941,
+    "macd_signal": 0.0977169589706304,
+    "macd_hist": 0.10183495407317782,
+    "volatility": 0.15979242450320488,
+    "volume_change": 0.0557714304241831,
+    "ma_5_ratio": 0.06504713440029848,
+    "ma_10_ratio": 0.06914084754080123,
+    "ma_20_ratio": 0.08985273274689219,
+    "ma_50_ratio": 0.12258836364502215
+  },
+  "library_versions": {
+    "scikit-learn": "1.5.2",
+    "pandas": "2.2.3",
+    "numpy": "1.26.4"
+  }
+}

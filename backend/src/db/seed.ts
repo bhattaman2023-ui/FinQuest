@@ -706,16 +706,25 @@ async function seed() {
       );
     }
 
-    // ── Historical prices (synthetic) ────────────────────────
-    console.log('  Seeding historical prices (SYNTHETIC_SAMPLE)...');
-    for (const [symbol, startPrice] of Object.entries(START_PRICES)) {
-      const prices = generatePrices(symbol, startPrice);
-      for (const p of prices) {
-        await client.query(
-          `INSERT INTO historical_prices (symbol, trade_date, open, high, low, close, volume, data_source)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (symbol, trade_date) DO NOTHING`,
-          [p.symbol, p.trade_date, p.open, p.high, p.low, p.close, p.volume, p.data_source]
-        );
+    // ── Historical prices (synthetic — dev/demo only, NEVER in production) ───
+    const skipSyntheticPrices =
+      process.env.NODE_ENV === 'production' ||
+      process.env.SKIP_SYNTHETIC_PRICES === 'true';
+
+    if (skipSyntheticPrices) {
+      console.log('  Skipping synthetic historical_prices seed (production/SKIP_SYNTHETIC_PRICES=true).');
+      console.log('  Load approved Yahoo Finance data separately with: cd ml && python ingest_prices.py --full-history');
+    } else {
+      console.log('  Seeding historical prices (SYNTHETIC_SAMPLE — local dev only)...');
+      for (const [symbol, startPrice] of Object.entries(START_PRICES)) {
+        const prices = generatePrices(symbol, startPrice);
+        for (const p of prices) {
+          await client.query(
+            `INSERT INTO historical_prices (symbol, trade_date, open, high, low, close, volume, data_source)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (symbol, trade_date) DO NOTHING`,
+            [p.symbol, p.trade_date, p.open, p.high, p.low, p.close, p.volume, p.data_source]
+          );
+        }
       }
     }
 
@@ -748,25 +757,28 @@ async function seed() {
       );
       const lessonId = lr.rows[0].id;
 
-      // Create quiz with 2 MCQ questions per lesson
-      const qzr = await client.query(
-        `INSERT INTO quizzes (lesson_id, pass_mark) VALUES ($1, 70)
-         ON CONFLICT DO NOTHING RETURNING id`,
+      // Create quiz with 2 MCQ questions per lesson (idempotent)
+      const existingQuiz = await client.query(
+        `SELECT id FROM quizzes WHERE lesson_id = $1 LIMIT 1`,
         [lessonId]
       );
-      if (qzr.rows.length > 0) {
+      if (existingQuiz.rows.length === 0) {
+        const qzr = await client.query(
+          `INSERT INTO quizzes (lesson_id, pass_mark) VALUES ($1, 70) RETURNING id`,
+          [lessonId]
+        );
         const quizId = qzr.rows[0].id;
         // Generic 2 questions per quiz (kept brief — real content would be lesson-specific)
         await client.query(
           `INSERT INTO questions (quiz_id, question_text, options, correct_index, explanation, sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+           VALUES ($1,$2,$3,$4,$5,$6)`,
           [quizId, `What is the main topic of "${l.title}"?`,
            JSON.stringify([l.key_takeaways[0] || 'Understanding the concept', 'Speculation and gambling', 'Avoiding taxes illegally', 'None of the above']),
            0, `The lesson focuses on: ${l.key_takeaways[0] || 'the core concept'}`, 1]
         );
         await client.query(
           `INSERT INTO questions (quiz_id, question_text, options, correct_index, explanation, sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+           VALUES ($1,$2,$3,$4,$5,$6)`,
           [quizId, `Which term is defined as: "${l.key_terms[0]?.def || 'A financial concept'}"?`,
            JSON.stringify([l.key_terms[0]?.term || 'Asset', 'Speculation', 'Gambling', 'None']),
            0, `Correct: ${l.key_terms[0]?.term || 'Asset'}`, 2]
@@ -802,13 +814,19 @@ async function seed() {
       );
     }
 
-    // ── Market events ────────────────────────────────────────
+    // ── Market events (idempotent) ───────────────────────────
     console.log('  Seeding market events...');
     for (const e of MARKET_EVENTS_SEED) {
-      await client.query(
-        `INSERT INTO market_events (title, description, event_date, event_type) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-        [e.title, e.description, e.event_date, e.event_type]
+      const existingEvent = await client.query(
+        `SELECT id FROM market_events WHERE title = $1 AND event_date = $2 LIMIT 1`,
+        [e.title, e.event_date]
       );
+      if (existingEvent.rows.length === 0) {
+        await client.query(
+          `INSERT INTO market_events (title, description, event_date, event_type) VALUES ($1,$2,$3,$4)`,
+          [e.title, e.description, e.event_date, e.event_type]
+        );
+      }
     }
 
     console.log('✅ Seed complete.');

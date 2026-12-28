@@ -77,7 +77,7 @@ function PerformanceTab() {
 
   return (
     <div>
-      <Disclaimer text="Synthetic historical prices only — for educational analysis. Not real NSE data. Past performance does not indicate future returns." />
+      <Disclaimer text={data?.disclaimer ?? 'Historical price performance is for educational analysis. Past performance does not indicate future returns.'} />
       <SymbolSelector value={symbol} onChange={setSymbol} />
       {isLoading && <PageSpinner />}
       {isError && <ErrorState message="Could not load performance data." onRetry={refetch} />}
@@ -91,7 +91,7 @@ function PerformanceTab() {
           </div>
 
           <div style={{ background: 'var(--color-surface)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)', padding: 'var(--space-5)' }}>
-            <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-lg)', fontWeight: 500, marginBottom: 'var(--space-4)' }}>Price History — {symbol} <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-accent)', fontWeight: 700 }}>SIMULATED</span></h3>
+            <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: 'var(--text-lg)', fontWeight: 500, marginBottom: 'var(--space-4)' }}>Price History — {symbol} <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-accent)', fontWeight: 700 }}>{data.dataSource === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : data.dataSource}</span></h3>
             <div style={{ height: 220 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={data.prices} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
@@ -119,7 +119,7 @@ function IndicatorsTab() {
 
   return (
     <div>
-      <Disclaimer text="Technical indicators are educational tools, not trading signals. These use synthetic prices. Do not use to make real investment decisions." />
+      <Disclaimer text={data?.disclaimer ?? 'Technical indicators are educational tools, not trading signals. Do not use them to make investment decisions.'} />
       <SymbolSelector value={symbol} onChange={setSymbol} />
       {isLoading && <PageSpinner />}
       {isError && <ErrorState message="Could not load indicator data." onRetry={refetch} />}

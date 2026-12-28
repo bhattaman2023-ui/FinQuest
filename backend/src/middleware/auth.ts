@@ -6,7 +6,11 @@ export interface AuthRequest extends Request {
   user?: { id: string; email: string; displayName: string; role: string };
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_change_in_production';
+const JWT_SECRET = process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? '' : 'dev_secret_change_in_production');
+
+if (process.env.NODE_ENV === 'production' && JWT_SECRET.length < 32) {
+  throw new Error('JWT_SECRET must be configured with at least 32 characters in production.');
+}
 
 export function requireAuth(req: AuthRequest, _res: Response, next: NextFunction): void {
   try {

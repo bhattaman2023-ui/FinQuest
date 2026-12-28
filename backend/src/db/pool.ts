@@ -11,7 +11,16 @@ type DatabaseClient = Queryable & { release(): void };
 
 const usePGlite = process.env.DB_DRIVER === 'pglite';
 const connectionString = process.env.DATABASE_URL;
+const isProduction = process.env.NODE_ENV === 'production';
 const pgliteDataDir = process.env.PGLITE_DATA_DIR || path.resolve(__dirname, '../../.local-data/finquest');
+
+if (isProduction && usePGlite) {
+  throw new Error('PGlite embedded storage cannot be used in production. Set DB_DRIVER=postgres and configure DATABASE_URL.');
+}
+
+if (isProduction && !usePGlite && !connectionString) {
+  throw new Error('DATABASE_URL must be configured in production.');
+}
 
 if (usePGlite) fs.mkdirSync(path.dirname(pgliteDataDir), { recursive: true });
 
@@ -23,7 +32,7 @@ const postgresPool = usePGlite
   ? undefined
   : new Pool(
       connectionString
-        ? { connectionString, ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false }
+        ? { connectionString, ssl: isProduction ? { rejectUnauthorized: true } : false }
         : {
             host:     process.env.DB_HOST || 'localhost',
             port:     parseInt(process.env.DB_PORT || '5432', 10),

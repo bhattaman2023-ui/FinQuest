@@ -1,0 +1,68 @@
+# Render Blueprint for FINQUEST (Node Backend + Python ML Service)
+# Frontend is deployed separately on Vercel (Root Directory: frontend).
+# Secrets marked `sync: false` must be entered in the Render dashboard — never committed here.
+
+services:
+  - type: web
+    name: finquest-ml
+    runtime: python
+    rootDir: ml
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn serve:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: DATABASE_URL
+        sync: false
+      - key: ML_SERVICE_TOKEN
+        sync: false
+      - key: ML_DOCS_ENABLED
+        value: "false"
+
+  - type: web
+    name: finquest-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DB_DRIVER
+        value: postgres
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAME_SITE
+        value: lax
+      - key: CORS_ORIGIN
+        sync: false
+      - key: ML_SERVICE_URL
+        sync: false
+      - key: ML_SERVICE_TOKEN
+        sync: false
+      - key: ML_REQUEST_TIMEOUT_MS
+        value: "20000"
+      - key: ML_INFO_TIMEOUT_MS
+        value: "10000"
+      - key: AI_PROVIDER
+        value: google
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_MODEL
+        value: gemini-flash-lite-latest
+      - key: AI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: INITIAL_WALLET_BALANCE
+        value: "100000"

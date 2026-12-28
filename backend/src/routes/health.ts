@@ -11,7 +11,7 @@ healthRouter.get('/', async (_req, res) => {
     dbStatus = 'error';
   }
 
-  res.json({
+  res.status(dbStatus === 'ok' ? 200 : 503).json({
     status: dbStatus === 'ok' ? 'ok' : 'degraded',
     timestamp: new Date().toISOString(),
     services: {

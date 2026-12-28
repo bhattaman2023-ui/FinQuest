@@ -143,8 +143,9 @@ authRouter.post('/login', authLimit, validate(LoginSchema), async (req, res, nex
 });
 
 // ── POST /api/auth/logout ───────────────────────────────────────
-authRouter.post('/logout', requireAuth, (req, res) => {
-  res.clearCookie('fq_token', { path: '/' });
+authRouter.post('/logout', requireAuth, (_req, res) => {
+  const { maxAge: _maxAge, ...clearOpts } = cookieOpts();
+  res.clearCookie('fq_token', clearOpts);
   res.json({ message: 'Logged out.' });
 });
 

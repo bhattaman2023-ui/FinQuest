@@ -11,8 +11,10 @@ backend/dist/
 
 # ── Environment & Secrets ──────────────────────────────────────────────────────
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
 backend/.env
 # Keep .env.example (safe placeholder template)
 
@@ -53,15 +55,19 @@ __pycache__/
 .Python
 ml/models/*.pkl
 ml/models/*.joblib
+!ml/models/model_v1.joblib
 ml/data/*.csv
 ml/data/yfinance_cache/
 venv/
 .venv/
 *.egg-info/
 
-# ── PostgreSQL portable (do NOT commit the binaries or data) ──────────────────
+# ── PostgreSQL portable & DB dumps (do NOT commit binaries, dumps, or data) ───
 pgportable/
 backend/.local-data/
+*.dump
+*.bak
+*.sql.gz
 
 # ── Misc ──────────────────────────────────────────────────────────────────────
 *.zip

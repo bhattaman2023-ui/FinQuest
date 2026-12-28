@@ -6,16 +6,29 @@ import { mapMlPrediction } from '../utils/mlPrediction';
 
 export const insightsRouter = Router();
 
-const ML_URL   = process.env.ML_SERVICE_URL   || 'http://localhost:8000';
-const ML_TOKEN = process.env.ML_SERVICE_TOKEN || '';
+const ML_URL        = (process.env.ML_SERVICE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const ML_TOKEN      = process.env.ML_SERVICE_TOKEN || '';
+const ML_TIMEOUT_MS = Math.max(1000, parseInt(process.env.ML_REQUEST_TIMEOUT_MS || '20000', 10) || 20000);
+const ML_INFO_TIMEOUT_MS = Math.max(1000, parseInt(process.env.ML_INFO_TIMEOUT_MS || '10000', 10) || 10000);
+
+function priceProvenance(rows: Array<{ data_source: string }>) {
+  const sources = [...new Set(rows.map(row => row.data_source).filter(Boolean))].sort();
+  const dataSource = sources.length === 1 ? sources[0] : 'MIXED';
+  const disclaimer = dataSource === 'SYNTHETIC_SAMPLE'
+    ? 'Synthetic prices for educational use only; these are not real market prices.'
+    : dataSource === 'YFINANCE_NS'
+    ? 'Historical Yahoo Finance prices for educational analysis. Past performance does not indicate future returns.'
+    : `This history contains multiple price sources (${sources.join(', ')}). Treat it as educational data.`;
+  return { dataSource, disclaimer };
+}
 
 // ── GET /api/insights/stock-performance/:symbol ───────────────────
 insightsRouter.get('/stock-performance/:symbol', requireAuth, async (req, res, next) => {
   try {
     const symbol = req.params.symbol.toUpperCase();
-    type PriceRow = { trade_date: string; close: string; volume: string };
+    type PriceRow = { trade_date: string; close: string; volume: string; data_source: string };
     const { rows } = await query<PriceRow>(
-      `SELECT trade_date, close, volume FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
+      `SELECT trade_date, close, volume, data_source FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
       [symbol]
     );
 
@@ -27,6 +40,7 @@ insightsRouter.get('/stock-performance/:symbol', requireAuth, async (req, res, n
     const closes  = prices.map(p => p.close);
     const first   = closes[0], last = closes.at(-1)!;
     const totalReturn = ((last - first) / first) * 100;
+    const provenance = priceProvenance(rows);
 
     // Rolling 20-day volatility (annualised)
     const returns: number[] = [];
@@ -46,8 +60,7 @@ insightsRouter.get('/stock-performance/:symbol', requireAuth, async (req, res, n
 
     res.json({
       symbol,
-      dataSource:  'SYNTHETIC_SAMPLE',
-      disclaimer:  'Synthetic data for educational use only. Not real NSE historical data.',
+      ...provenance,
       prices,
       metrics: {
         totalReturnPct:   Math.round(totalReturn * 100) / 100,
@@ -65,9 +78,9 @@ insightsRouter.get('/stock-performance/:symbol', requireAuth, async (req, res, n
 insightsRouter.get('/indicators/:symbol', requireAuth, async (req, res, next) => {
   try {
     const symbol = req.params.symbol.toUpperCase();
-    type PriceRow = { trade_date: string; close: string; volume: string };
+    type PriceRow = { trade_date: string; close: string; volume: string; data_source: string };
     const { rows } = await query<PriceRow>(
-      `SELECT trade_date, close, volume FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
+      `SELECT trade_date, close, volume, data_source FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
       [symbol]
     );
 
@@ -152,10 +165,10 @@ insightsRouter.get('/indicators/:symbol', requireAuth, async (req, res, next) =>
 
     // Current values summary
     const latest = output.at(-1)!;
+    const provenance = priceProvenance(rows);
     res.json({
       symbol,
-      dataSource: 'SYNTHETIC_SAMPLE',
-      disclaimer: 'Synthetic data for educational use only.',
+      ...provenance,
       current: latest,
       history: output,
       education: {
@@ -179,7 +192,7 @@ insightsRouter.get('/ml-prediction/:symbol', requireAuth, async (req, res, next)
         { symbol },
         {
           headers: { 'x-service-token': ML_TOKEN },
-          timeout: 5000,
+          timeout: ML_TIMEOUT_MS,
         }
       );
 
@@ -213,7 +226,7 @@ insightsRouter.get('/ml-prediction/:symbol', requireAuth, async (req, res, next)
        FROM prediction_results
        WHERE symbol=$1 AND data_source='YFINANCE_NS'
          AND predicted_at > NOW() - INTERVAL '24 hours'
-         AND last_data_date >= CURRENT_DATE - INTERVAL '7 days'
+         AND last_data_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE - INTERVAL '7 days'
        ORDER BY predicted_at DESC LIMIT 1`,
       [symbol]
     );
@@ -239,7 +252,7 @@ insightsRouter.get('/ml-prediction/:symbol', requireAuth, async (req, res, next)
 
     return res.status(503).json({
       error:    'ML_SERVICE_UNAVAILABLE',
-      message:  'ML service is not available. Train a model first: cd ml && python train.py --config config.yaml',
+      message:  'No fresh prediction is available. Check ML service health and approved price data freshness.',
       mlDown:   true,
     });
   } catch (err) { next(err); }
@@ -403,7 +416,7 @@ insightsRouter.get('/model-info', requireAuth, async (_req, res, next) => {
     try {
       const mlRes = await axios.get(`${ML_URL}/model/info`, {
         headers: { 'x-service-token': ML_TOKEN },
-        timeout: 3000,
+        timeout: ML_INFO_TIMEOUT_MS,
       });
       return res.json({ ...mlRes.data, source: 'ml_service' });
     } catch {
