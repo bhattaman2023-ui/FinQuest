@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://REPLACE-WITH-RENDER-BACKEND-URL.onrender.com/api/:path*"
+      "destination": "https://finquest-backend-9md5.onrender.com/api/:path*"
     },
     {
       "source": "/((?!api/).*)",
