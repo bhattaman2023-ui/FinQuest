@@ -10,7 +10,6 @@ import {
   CartesianGrid,
 } from 'recharts';
 import {
-  ArrowLeft,
   ArrowDownRight,
   ArrowUpRight,
   Clock,

@@ -482,8 +482,6 @@ function BullVsBear({ onBack }: { onBack: () => void }) {
     'The central bank announces a rate cut.',
   ];
 
-  const [scenario] = useState(() => situations[Math.floor(Math.random() * situations.length)]);
-
   const play = (choice: 'bull' | 'bear') => {
     if (prediction) return;
     const result: 'bull' | 'bear' = Math.random() > 0.5 ? 'bull' : 'bear';
