@@ -19,7 +19,7 @@ portfolioRouter.get('/summary', requireAuth, async (req: AuthRequest, res, next)
     const hr = await query<HoldRow>(
       `SELECT h.symbol, h.quantity, h.avg_cost, hp.close, hp.data_source, hp.trade_date, s.sector
        FROM holdings h
-       LEFT JOIN (SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date FROM historical_prices ORDER BY symbol, trade_date DESC) hp ON hp.symbol=h.symbol
+       LEFT JOIN (SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date FROM historical_prices WHERE data_source='YFINANCE_NS' ORDER BY symbol, trade_date DESC) hp ON hp.symbol=h.symbol
        LEFT JOIN stocks s ON s.symbol=h.symbol
        WHERE h.user_id=$1 AND h.quantity>0`,
       [userId]
@@ -43,7 +43,7 @@ portfolioRouter.get('/summary', requireAuth, async (req: AuthRequest, res, next)
         pnl:       cur === null ? null : Math.round((cur - inv) * 100) / 100,
         pnlPct:    cur === null ? null : inv > 0 ? Math.round(((cur - inv) / inv) * 10000) / 100 : 0,
         sector:    h.sector ?? 'Other',
-        priceType: h.data_source === null ? 'UNAVAILABLE' : h.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        priceType: h.data_source === null ? 'UNAVAILABLE' : 'HISTORICAL',
         lastUpdated: h.trade_date === null ? null : new Date(h.trade_date).toISOString().slice(0, 10),
       };
     });
@@ -54,22 +54,29 @@ portfolioRouter.get('/summary', requireAuth, async (req: AuthRequest, res, next)
     const unrealisedPnl = currentValue === null ? null : Math.round((currentValue - invested) * 100) / 100;
     const returnPct = unrealisedPnl === null ? null : invested > 0 ? Math.round((unrealisedPnl / invested) * 10000) / 100 : 0;
 
-    // Realised P&L from closed positions
-    type RealRow = { total: string };
-    const rr = await query<RealRow>(
-      `WITH buys AS (
-         SELECT symbol, SUM(quantity) AS qty, SUM(total) AS cost
-         FROM orders WHERE user_id=$1 AND side='BUY' AND status='FILLED' GROUP BY symbol
-       ),
-       sells AS (
-         SELECT symbol, SUM(quantity) AS qty, SUM(total) AS proceeds
-         FROM orders WHERE user_id=$1 AND side='SELL' AND status='FILLED' GROUP BY symbol
-       )
-       SELECT COALESCE(SUM(s.proceeds - (s.qty * b.cost / NULLIF(b.qty, 0))), 0)::TEXT AS total
-       FROM sells s JOIN buys b ON b.symbol = s.symbol`,
-      [userId]
+    // Realised P&L uses the weighted average cost available at each sale.
+    type OrderRow = { symbol: string; side: 'BUY' | 'SELL'; quantity: number; total: string };
+    const orderRows = await query<OrderRow>(
+      `SELECT symbol, side, quantity, total FROM orders
+       WHERE user_id=$1 AND status='FILLED' ORDER BY created_at, id`, [userId]
     );
-    const realisedPnl = parseFloat(rr.rows[0]?.total ?? '0');
+    const basis = new Map<string, { quantity: number; cost: number }>();
+    let realisedPnl = 0;
+    for (const order of orderRows.rows) {
+      const total = parseFloat(order.total);
+      const current = basis.get(order.symbol) ?? { quantity: 0, cost: 0 };
+      if (order.side === 'BUY') {
+        current.quantity += order.quantity;
+        current.cost += total;
+      } else if (current.quantity > 0) {
+        const sold = Math.min(order.quantity, current.quantity);
+        const cost = current.cost * sold / current.quantity;
+        realisedPnl += total * sold / order.quantity - cost;
+        current.quantity -= sold;
+        current.cost -= cost;
+      }
+      basis.set(order.symbol, current);
+    }
 
     // Sector allocation
     const sectorMap: Record<string, number> = {};

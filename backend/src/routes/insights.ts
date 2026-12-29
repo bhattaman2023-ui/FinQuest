@@ -28,7 +28,7 @@ insightsRouter.get('/stock-performance/:symbol', requireAuth, async (req, res, n
     const symbol = req.params.symbol.toUpperCase();
     type PriceRow = { trade_date: string; close: string; volume: string; data_source: string };
     const { rows } = await query<PriceRow>(
-      `SELECT trade_date, close, volume, data_source FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
+      `SELECT trade_date, close, volume, data_source FROM historical_prices WHERE symbol=$1 AND data_source='YFINANCE_NS' ORDER BY trade_date ASC`,
       [symbol]
     );
 
@@ -80,7 +80,7 @@ insightsRouter.get('/indicators/:symbol', requireAuth, async (req, res, next) =>
     const symbol = req.params.symbol.toUpperCase();
     type PriceRow = { trade_date: string; close: string; volume: string; data_source: string };
     const { rows } = await query<PriceRow>(
-      `SELECT trade_date, close, volume, data_source FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
+      `SELECT trade_date, close, volume, data_source FROM historical_prices WHERE symbol=$1 AND data_source='YFINANCE_NS' ORDER BY trade_date ASC`,
       [symbol]
     );
 
@@ -276,11 +276,11 @@ insightsRouter.get('/ml-prediction/:symbol', requireAuth, async (req, res, next)
 insightsRouter.get('/portfolio-risk', requireAuth, async (req: AuthRequest, res, next) => {
   try {
     const userId = req.user!.id;
-    type HoldRow = { symbol: string; quantity: number; avg_cost: string; close: string; sector: string };
+    type HoldRow = { symbol: string; quantity: number; avg_cost: string; close: string | null; sector: string };
     const hr = await query<HoldRow>(
       `SELECT h.symbol, h.quantity, h.avg_cost, hp.close, s.sector
        FROM holdings h
-       LEFT JOIN (SELECT DISTINCT ON (symbol) symbol, close FROM historical_prices ORDER BY symbol, trade_date DESC) hp ON hp.symbol=h.symbol
+       LEFT JOIN (SELECT DISTINCT ON (symbol) symbol, close FROM historical_prices WHERE data_source='YFINANCE_NS' ORDER BY symbol, trade_date DESC) hp ON hp.symbol=h.symbol
        LEFT JOIN stocks s ON s.symbol=h.symbol
        WHERE h.user_id=$1 AND h.quantity>0`,
       [userId]
@@ -289,6 +289,12 @@ insightsRouter.get('/portfolio-risk', requireAuth, async (req: AuthRequest, res,
     if (hr.rows.length === 0) {
       return res.json({ holdings: [], analysis: null });
     }
+    if (hr.rows.some(holding => holding.close === null)) {
+      return res.status(503).json({
+        error: 'MARKET_DATA_UNAVAILABLE',
+        message: 'Portfolio risk is unavailable until verified Yahoo Finance prices are available for every holding.',
+      });
+    }
 
     type WalletRow = { balance: string };
     const wr = await query<WalletRow>(`SELECT balance FROM virtual_wallets WHERE user_id=$1`, [userId]);
@@ -296,7 +302,7 @@ insightsRouter.get('/portfolio-risk', requireAuth, async (req: AuthRequest, res,
 
     let totalValue = cash;
     const holdings = hr.rows.map(h => {
-      const price = parseFloat(h.close ?? h.avg_cost);
+      const price = parseFloat(h.close!);
       const val   = price * h.quantity;
       totalValue += val;
       return { symbol: h.symbol, quantity: h.quantity, value: val, sector: h.sector ?? 'Other' };

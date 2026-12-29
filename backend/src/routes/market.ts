@@ -13,7 +13,7 @@ marketRouter.get('/ticker', async (_req, res, next) => {
     const { rows } = await query<TickerRow>(
       `SELECT DISTINCT ON (symbol) symbol, close, data_source, trade_date,
          LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close
-       FROM historical_prices
+       FROM historical_prices WHERE data_source='YFINANCE_NS'
        ORDER BY symbol, trade_date DESC`
     );
 
@@ -25,7 +25,7 @@ marketRouter.get('/ticker', async (_req, res, next) => {
         symbol: r.symbol,
         value:  close,
         change,
-        type:   r.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        type:   'HISTORICAL',
         lastUpdated: new Date(r.trade_date).toISOString().slice(0, 10),
       };
     });
@@ -42,7 +42,7 @@ marketRouter.get('/stocks', requireAuth, async (_req, res, next) => {
          SELECT symbol, close, data_source, trade_date,
            LAG(close) OVER (PARTITION BY symbol ORDER BY trade_date) AS prev_close,
            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS latest_rank
-         FROM historical_prices
+         FROM historical_prices WHERE data_source='YFINANCE_NS'
        )
        SELECT s.symbol, s.name, s.sector,
          hp.close, hp.prev_close, hp.data_source, hp.trade_date
@@ -64,7 +64,7 @@ marketRouter.get('/stocks', requireAuth, async (_req, res, next) => {
         sector:     r.sector,
         price:      close,
         change,
-        priceType:  r.data_source === null ? 'UNAVAILABLE' : r.data_source === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL',
+        priceType:  r.data_source === null ? 'UNAVAILABLE' : 'HISTORICAL',
         lastUpdated: r.trade_date === null ? null : new Date(r.trade_date).toISOString().slice(0, 10),
       };
     }));
@@ -89,7 +89,7 @@ marketRouter.get('/stocks/:symbol', requireAuth, async (req, res, next) => {
     type PriceRow = { trade_date: string; open: string; high: string; low: string; close: string; volume: string; data_source: string };
     const pr = await query<PriceRow>(
       `SELECT trade_date, open, high, low, close, volume, data_source
-       FROM historical_prices WHERE symbol=$1 ORDER BY trade_date ASC`,
+       FROM historical_prices WHERE symbol=$1 AND data_source='YFINANCE_NS' ORDER BY trade_date ASC`,
       [symbol]
     );
 
@@ -111,7 +111,7 @@ marketRouter.get('/stocks/:symbol', requireAuth, async (req, res, next) => {
       ...sr.rows[0],
       price:    latest?.close ?? null,
       change,
-      priceType: latest ? latest.dataSource === 'SYNTHETIC_SAMPLE' ? 'SIMULATED' : 'HISTORICAL' : 'UNAVAILABLE',
+      priceType: latest ? 'HISTORICAL' : 'UNAVAILABLE',
       lastUpdated: latest ? new Date(latest.date).toISOString().slice(0, 10) : null,
       prices,
     });

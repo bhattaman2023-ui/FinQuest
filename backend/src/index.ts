@@ -70,6 +70,7 @@ if (process.env.NODE_ENV !== 'test') {
 const generalLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: parseInt(process.env.RATE_LIMIT_GENERAL || '200', 10),
+  skip: (req) => req.path === '/api/health',
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'TOO_MANY_REQUESTS', message: 'Too many requests, slow down.' },

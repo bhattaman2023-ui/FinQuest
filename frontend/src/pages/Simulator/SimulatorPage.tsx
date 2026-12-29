@@ -31,21 +31,10 @@ export default function SimulatorPage() {
     search === '' || s.symbol.includes(search.toUpperCase()) || s.name.toLowerCase().includes(search.toLowerCase())
   );
   const hasHistoricalPrices = (stocks ?? []).some(stock => stock.priceType === 'HISTORICAL');
-  const hasSimulatedPrices = (stocks ?? []).some(stock => stock.priceType === 'SIMULATED');
-  const priceLabel = hasHistoricalPrices && hasSimulatedPrices
-    ? 'MIXED PRICE SOURCES'
-    : hasHistoricalPrices
-      ? 'HISTORICAL'
-      : hasSimulatedPrices
-        ? 'SIMULATED'
-        : 'NO VERIFIED PRICES';
-  const priceDisclosure = hasHistoricalPrices && hasSimulatedPrices
-    ? 'Historical closes and synthetic local sample prices are labelled per instrument. No price shown here is a live quote.'
-    : hasHistoricalPrices
-      ? 'Prices are the latest available historical closes, not live market quotes.'
-      : hasSimulatedPrices
-        ? 'Synthetic prices for local educational use only. These are not real NSE prices.'
-        : 'No verified historical prices are available yet. No demo prices are shown.';
+  const priceLabel = hasHistoricalPrices ? 'HISTORICAL' : 'NO VERIFIED PRICES';
+  const priceDisclosure = hasHistoricalPrices
+    ? 'Prices are the latest available Yahoo Finance historical closes, not live market quotes.'
+    : 'No verified Yahoo Finance prices are available yet. No demo prices are shown.';
 
   return (
     <div style={{ padding: 'var(--space-6)', maxWidth: 'var(--content-max)', margin: '0 auto' }}>
@@ -148,13 +137,16 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
   });
 
   const orderMutation = useMutation({
-    mutationFn: (data: { symbol: string; side: string; quantity: number }) => api.post('/simulator/orders', data).then(r => r.data),
+    mutationFn: (data: { symbol: string; side: string; quantity: number; idempotencyKey: string }) => api.post('/simulator/orders', data).then(r => r.data),
     onSuccess: () => {
       setOrderMsg({ type: 'success', text: `${side} order for ${qty} × ${stock.symbol} executed!` });
       setQty('1');
       qc.invalidateQueries({ queryKey: ['wallet', user?.id] });
       qc.invalidateQueries({ queryKey: ['holdings', user?.id] });
       qc.invalidateQueries({ queryKey: ['portfolio-summary', user?.id] });
+      qc.invalidateQueries({ queryKey: ['portfolio-snapshots', user?.id] });
+      qc.invalidateQueries({ queryKey: ['transactions', user?.id] });
+      qc.invalidateQueries({ queryKey: ['simulator-orders', user?.id] });
       setTimeout(() => setOrderMsg(null), 4000);
     },
     onError: (err: { response?: { data?: { message?: string } } }) => {
@@ -162,7 +154,7 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
     },
   });
 
-  const quantity = parseInt(qty, 10);
+  const quantity = Number(qty);
   const price = detail ? detail.price as number | null : stock.price;
   const change = detail ? detail.change as number | null : stock.change;
   const priceType = (detail?.priceType as Stock['priceType'] | undefined) ?? stock.priceType;
@@ -257,9 +249,9 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
         )}
 
         <button
-          disabled={!quantity || quantity < 1 || orderTotal === null || orderMutation.isPending}
-          onClick={() => orderMutation.mutate({ symbol: stock.symbol, side, quantity })}
-          style={{ width: '100%', padding: 'var(--space-3)', background: side === 'BUY' ? 'var(--color-gain)' : 'var(--color-loss)', color: '#fff', border: 'none', borderRadius: 'var(--radius-md)', fontSize: 'var(--text-sm)', fontWeight: 700, cursor: quantity >= 1 && orderTotal !== null ? 'pointer' : 'not-allowed', opacity: (quantity < 1 || orderTotal === null || orderMutation.isPending) ? 0.6 : 1 }}
+          disabled={!Number.isInteger(quantity) || quantity < 1 || quantity > 10000 || priceType !== 'HISTORICAL' || orderTotal === null || !wallet || orderMutation.isPending}
+          onClick={() => orderMutation.mutate({ symbol: stock.symbol, side, quantity, idempotencyKey: crypto.randomUUID() })}
+          style={{ width: '100%', padding: 'var(--space-3)', background: side === 'BUY' ? 'var(--color-gain)' : 'var(--color-loss)', color: '#fff', border: 'none', borderRadius: 'var(--radius-md)', fontSize: 'var(--text-sm)', fontWeight: 700, cursor: Number.isInteger(quantity) && quantity >= 1 && orderTotal !== null && priceType === 'HISTORICAL' ? 'pointer' : 'not-allowed', opacity: (!Number.isInteger(quantity) || quantity < 1 || quantity > 10000 || priceType !== 'HISTORICAL' || orderTotal === null || !wallet || orderMutation.isPending) ? 0.6 : 1 }}
         >
           {orderMutation.isPending ? 'Placing Order…' : orderTotal === null ? 'Market data unavailable' : `${side} ${qty || 0} × ${stock.symbol}`}
         </button>
