@@ -21,8 +21,14 @@ export default function SimulatorPage() {
     queryFn: () => api.get('/market/stocks').then(r => r.data),
     refetchInterval: 60_000,
   });
-  const { data: wallet } = useQuery({ queryKey: ['wallet', user?.id], queryFn: () => api.get('/simulator/wallet').then(r => r.data) });
-  const { data: holdings } = useQuery<Holding[]>({ queryKey: ['holdings', user?.id], queryFn: () => api.get('/simulator/holdings').then(r => r.data) });
+  const { data: wallet, isLoading: walletLoading, isError: walletError, refetch: refetchWallet } = useQuery({
+    queryKey: ['wallet', user?.id],
+    queryFn: () => api.get('/simulator/wallet').then(r => r.data),
+  });
+  const { data: holdings, isError: holdingsError, refetch: refetchHoldings } = useQuery<Holding[]>({
+    queryKey: ['holdings', user?.id],
+    queryFn: () => api.get('/simulator/holdings').then(r => r.data),
+  });
 
   if (isLoading) return <PageSpinner />;
   if (isError) return <ErrorState message="Could not load market data." onRetry={refetch} />;
@@ -34,7 +40,7 @@ export default function SimulatorPage() {
   const priceLabel = hasHistoricalPrices ? 'HISTORICAL' : 'NO VERIFIED PRICES';
   const priceDisclosure = hasHistoricalPrices
     ? 'Prices are the latest available Yahoo Finance historical closes, not live market quotes.'
-    : 'No verified Yahoo Finance prices are available yet. No demo prices are shown.';
+    : 'No verified Yahoo Finance prices are available in the database yet. Trading is paused until historical market data is ingested — no demo prices are substituted.';
 
   return (
     <div style={{ padding: 'var(--space-6)', maxWidth: 'var(--content-max)', margin: '0 auto' }}>
@@ -43,6 +49,19 @@ export default function SimulatorPage() {
         <AlertCircle size={14} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
         <strong style={{ color: 'var(--color-ink)' }}>{priceDisclosure}</strong> No real money is involved.
       </div>
+
+      {(walletError || holdingsError) && (
+        <div role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)', padding: 'var(--space-3) var(--space-5)', background: 'rgba(180,68,60,0.08)', border: '1px solid rgba(180,68,60,0.25)', borderRadius: 'var(--radius-md)', marginBottom: 'var(--space-5)', fontSize: 'var(--text-sm)', color: 'var(--color-loss)' }}>
+          <span>Could not load your simulator wallet or holdings.</span>
+          <button
+            type="button"
+            onClick={() => { if (walletError) refetchWallet(); if (holdingsError) refetchHoldings(); }}
+            style={{ padding: 'var(--space-1) var(--space-3)', border: '1px solid currentColor', borderRadius: 'var(--radius-sm)', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 'var(--text-xs)', fontWeight: 600 }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 'var(--space-6)', alignItems: 'start' }}>
         {/* Left: stock list */}
@@ -84,11 +103,25 @@ export default function SimulatorPage() {
 
         {/* Right: selected stock detail + order */}
         {selected ? (
-          <StockDetail stock={selected} wallet={wallet} holdings={holdings ?? []} />
+          <StockDetail stock={selected} wallet={wallet} walletLoading={walletLoading} holdings={holdings ?? []} />
         ) : (
           <div style={{ background: 'var(--color-sage)', border: '1px solid var(--color-hairline)', borderRadius: 'var(--radius-md)', padding: 'var(--space-12)', textAlign: 'center' }}>
             <TrendingUp size={32} style={{ color: 'var(--color-muted)', margin: '0 auto var(--space-4)' }} />
-            <p style={{ color: 'var(--color-muted)' }}>Select a stock to view details and place an order.</p>
+            <p style={{ color: 'var(--color-ink)', fontWeight: 600, marginBottom: 'var(--space-2)' }}>
+              {hasHistoricalPrices
+                ? 'Select a stock to view details and place an order.'
+                : 'Verified market prices have not been loaded yet.'}
+            </p>
+            <p style={{ fontSize: 'var(--text-sm)', color: 'var(--color-muted)', maxWidth: '48ch', margin: '0 auto' }}>
+              {hasHistoricalPrices
+                ? `Virtual Cash Available: ${walletLoading ? 'Loading…' : wallet ? formatINR(wallet.balance) : 'Unavailable'}`
+                : 'Your simulator wallet is ready, and orders will unlock automatically once verified Yahoo Finance (YFINANCE_NS) prices are ingested into the production database.'}
+            </p>
+            {!hasHistoricalPrices && (
+              <p style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', marginTop: 'var(--space-3)' }}>
+                Virtual Cash Available: <strong>{walletLoading ? 'Loading…' : wallet ? formatINR(wallet.balance) : 'Unavailable'}</strong>
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -124,7 +157,7 @@ export default function SimulatorPage() {
   );
 }
 
-function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { balance: number } | undefined; holdings: Holding[] }) {
+function StockDetail({ stock, wallet, walletLoading, holdings }: { stock: Stock; wallet: { balance: number } | undefined; walletLoading: boolean; holdings: Holding[] }) {
   const qc = useQueryClient();
   const { user } = useAuthStore();
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
@@ -214,7 +247,7 @@ function StockDetail({ stock, wallet, holdings }: { stock: Stock; wallet: { bala
         {/* Virtual cash */}
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--text-sm)', marginBottom: 'var(--space-4)', padding: 'var(--space-3)', background: 'var(--color-bg)', borderRadius: 'var(--radius-md)' }}>
           <span style={{ color: 'var(--color-muted)' }}>Virtual Cash Available</span>
-          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{wallet ? formatINR(wallet.balance) : 'Unavailable'}</strong>
+          <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{walletLoading ? 'Loading…' : wallet ? formatINR(wallet.balance) : 'Unavailable'}</strong>
         </div>
 
         {currentHolding && (

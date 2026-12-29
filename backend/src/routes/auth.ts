@@ -12,18 +12,19 @@ export const authRouter = Router();
 const authLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: parseInt(process.env.RATE_LIMIT_AUTH || '20', 10),
+  skipSuccessfulRequests: true,
   message: { error: 'TOO_MANY_REQUESTS', message: 'Too many auth attempts. Wait 15 minutes.' },
 });
 
 // ── Schemas ──────────────────────────────────────────────────────
 const RegisterSchema = z.object({
-  email:       z.string().email('Invalid email address.'),
+  email:       z.string().trim().email('Invalid email address.'),
   password:    z.string().min(8, 'Password must be at least 8 characters.').max(128),
-  displayName: z.string().min(2, 'Display name must be at least 2 characters.').max(50).trim(),
+  displayName: z.string().trim().min(2, 'Display name must be at least 2 characters.').max(50),
 });
 
 const LoginSchema = z.object({
-  email:    z.string().email(),
+  email:    z.string().trim().email(),
   password: z.string().min(1),
 });
 
@@ -57,12 +58,13 @@ authRouter.post('/register', authLimit, validate(RegisterSchema), async (req, re
     const initials = getInitials(displayName);
     const initialBalance = parseFloat(process.env.INITIAL_WALLET_BALANCE || '100000');
 
-    await withTransaction(async (client) => {
+    const normalizedEmail = email.toLowerCase();
+    const created = await withTransaction(async (client) => {
       // Create user
       const ur = await client.query(
         `INSERT INTO users (email, password_hash, display_name, avatar_initials)
          VALUES ($1, $2, $3, $4) RETURNING id`,
-        [email.toLowerCase(), passwordHash, displayName, initials]
+        [normalizedEmail, passwordHash, displayName, initials]
       );
       const userId = ur.rows[0].id;
 
@@ -85,14 +87,15 @@ authRouter.post('/register', authLimit, validate(RegisterSchema), async (req, re
         [userId, initialBalance]
       );
 
-      const token = signToken({ sub: userId, email: email.toLowerCase(), displayName, role: 'user' });
-
-      res.cookie('fq_token', token, cookieOpts());
-      res.status(201).json({
-        user: { id: userId, email: email.toLowerCase(), displayName, role: 'user', avatarInitials: initials },
+      const token = signToken({ sub: userId, email: normalizedEmail, displayName, role: 'user' });
+      return {
+        user: { id: userId, email: normalizedEmail, displayName, role: 'user', avatarInitials: initials },
         token,
-      });
+      };
     });
+
+    res.cookie('fq_token', created.token, cookieOpts());
+    res.status(201).json(created);
   } catch (err) {
     next(err);
   }

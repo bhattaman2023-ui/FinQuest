@@ -28,7 +28,12 @@ const useAuthStore = create<AuthStore>()(
       setUser:  (user)  => set({ user, isAuthenticated: true }),
       setToken: (token) => set({ token }),
       setAuth:  (user, token) => set({ user, token, isAuthenticated: true }),
-      logout:   () => set({ user: null, token: null, isAuthenticated: false }),
+      logout:   () => {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('fq_token');
+        }
+        set({ user: null, token: null, isAuthenticated: false });
+      },
     }),
     {
       name: 'fq_auth',

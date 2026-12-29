@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '@/api/client';
 import useAuthStore from '@/store/authStore';
@@ -10,6 +10,11 @@ export default function RegisterPage() {
   const [error, setError]   = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // Proactively wake backend while user fills out registration
+  useEffect(() => {
+    api.get('/health', { timeout: 30_000 }).catch(() => {});
+  }, []);
+
   const update = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -19,12 +24,22 @@ export default function RegisterPage() {
     if (form.password.length < 8) { setError('Password must be at least 8 characters.'); return; }
     setLoading(true);
     try {
-      const { data } = await api.post('/auth/register', form);
+      const { data } = await api.post('/auth/register', {
+        email: form.email.trim(),
+        password: form.password,
+        displayName: form.displayName.trim(),
+      });
       setAuth(data.user, data.token);
-      navigate('/dashboard');
+      navigate('/dashboard', { replace: true });
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { message?: string } } };
-      setError(e.response?.data?.message ?? 'Registration failed. Please try again.');
+      const e = err as { response?: { status?: number; data?: { message?: string } } };
+      if (e.response?.data?.message) {
+        setError(e.response.data.message);
+      } else if (!e.response || (e.response.status && e.response.status >= 502)) {
+        setError('Server is waking up or unreachable. Please wait a few seconds and try again.');
+      } else {
+        setError('Registration failed. Please try again.');
+      }
     } finally {
       setLoading(false);
     }

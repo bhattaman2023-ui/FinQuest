@@ -55,8 +55,21 @@ describe('Market Simulator', () => {
       return { data: [] } as never;
     });
     renderPage();
+    expect(await screen.findByText('Verified market prices have not been loaded yet.')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: /TCS/ }));
     expect(await screen.findByRole('button', { name: 'Market data unavailable' })).toBeDisabled();
+  });
+
+  it('shows a retryable error banner when simulator wallet loading fails', async () => {
+    vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
+      if (path === '/market/stocks') return { data: [{ symbol: 'TCS', name: 'TCS', sector: 'Technology', price: 100, change: 1, priceType: 'HISTORICAL', lastUpdated: '2026-12-28' }] } as never;
+      if (path === '/simulator/wallet') throw new Error('Wallet error');
+      if (path === '/simulator/holdings') return { data: [] } as never;
+      return { data: [] } as never;
+    });
+    renderPage();
+    expect(await screen.findByText('Could not load your simulator wallet or holdings.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 
   it('shows a backend order error without treating it as a successful trade', async () => {

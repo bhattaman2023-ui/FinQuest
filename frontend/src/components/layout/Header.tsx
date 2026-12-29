@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { NavLink, Link } from 'react-router-dom';
+import { NavLink, Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
 import {
-  Sun, Moon, Bell, Menu, X, Calculator, Globe
+  Sun, Moon, Bell, Menu, X, Calculator, Globe, LogOut
 } from 'lucide-react';
 import clsx from 'clsx';
+import api from '@/api/client';
+import useAuthStore from '@/store/authStore';
 import useThemeStore from '@/store/themeStore';
 import styles from './Header.module.css';
 
@@ -20,13 +23,31 @@ const NAV_ITEMS = [
 
 export default function Header() {
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user, logout } = useAuthStore();
   const { theme, toggleTheme } = useThemeStore();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const toggleLanguage = () => {
     i18n.changeLanguage(i18n.language === 'en' ? 'hi' : 'en');
   };
+
+  async function handleLogout() {
+    setUserMenuOpen(false);
+    setMobileOpen(false);
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // Clear local session even if server cookie/network call fails
+    } finally {
+      queryClient.clear();
+      logout();
+      navigate('/login', { replace: true });
+    }
+  }
 
   return (
     <header className={styles.header} role="banner">
@@ -100,9 +121,33 @@ export default function Header() {
 
           {/* User menu */}
           <div className={styles.userMenu}>
-            <button className={styles.userBadge} aria-label="User menu">
-              <span>AB</span>
+            <button
+              className={styles.userBadge}
+              onClick={() => setUserMenuOpen((o) => !o)}
+              aria-label="User menu"
+              aria-expanded={userMenuOpen}
+            >
+              <span>{user?.avatarInitials || 'FQ'}</span>
             </button>
+            {userMenuOpen && (
+              <div className={styles.toolsDropdown} role="menu" aria-label="Account menu" style={{ width: 220, padding: 'var(--space-3)' }}>
+                {user && (
+                  <div style={{ paddingBottom: 'var(--space-3)', marginBottom: 'var(--space-2)', borderBottom: '1px solid var(--color-hairline)' }}>
+                    <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--color-ink)' }}>{user.displayName}</div>
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-muted)', wordBreak: 'break-all' }}>{user.email}</div>
+                  </div>
+                )}
+                <button
+                  onClick={handleLogout}
+                  className={styles.mobileUtilBtn}
+                  style={{ width: '100%', padding: 'var(--space-2)', color: 'var(--color-loss)', fontWeight: 600 }}
+                  role="menuitem"
+                >
+                  <LogOut size={15} />
+                  {t('auth.logout')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -142,6 +187,10 @@ export default function Header() {
             <button onClick={toggleTheme} className={styles.mobileUtilBtn}>
               {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
               {theme === 'light' ? 'Dark mode' : 'Light mode'}
+            </button>
+            <button onClick={handleLogout} className={styles.mobileUtilBtn} style={{ color: 'var(--color-loss)' }}>
+              <LogOut size={16} />
+              {t('auth.logout')}
             </button>
           </div>
         </div>

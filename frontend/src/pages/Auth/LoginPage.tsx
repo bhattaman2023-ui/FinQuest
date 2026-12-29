@@ -1,27 +1,44 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import api from '@/api/client';
 import useAuthStore from '@/store/authStore';
 
 export default function LoginPage() {
   const navigate  = useNavigate();
+  const location  = useLocation();
   const { setAuth } = useAuthStore();
   const [email, setEmail]       = useState('');
   const [password, setPassword] = useState('');
   const [error, setError]       = useState<string | null>(null);
   const [loading, setLoading]   = useState(false);
 
+  const fromState = (location.state as { from?: string } | null)?.from;
+  const redirectTo = fromState && fromState.startsWith('/') && !fromState.startsWith('//')
+    ? fromState
+    : '/dashboard';
+
+  // Proactively wake backend (e.g., Render free tier cold start) while user types
+  useEffect(() => {
+    api.get('/health', { timeout: 30_000 }).catch(() => {});
+  }, []);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      const { data } = await api.post('/auth/login', { email, password });
+      const { data } = await api.post('/auth/login', { email: email.trim(), password });
       setAuth(data.user, data.token);
-      navigate('/dashboard');
+      navigate(redirectTo, { replace: true });
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { message?: string } } };
-      setError(e.response?.data?.message ?? 'Login failed. Check your email and password.');
+      const e = err as { response?: { status?: number; data?: { message?: string } } };
+      if (e.response?.data?.message) {
+        setError(e.response.data.message);
+      } else if (!e.response || (e.response.status && e.response.status >= 502)) {
+        setError('Server is waking up or unreachable. Please wait a few seconds and try again.');
+      } else {
+        setError('Login failed. Check your email and password.');
+      }
     } finally {
       setLoading(false);
     }

@@ -74,7 +74,7 @@ describe('authentication routes', () => {
   it('logs in with valid credentials and rejects invalid credentials', async () => {
     const validResponse = await request(app)
       .post('/api/auth/login')
-      .send({ email, password });
+      .send({ email: `  ${email}  `, password });
     const invalidResponse = await request(app)
       .post('/api/auth/login')
       .send({ email, password: 'incorrect password' });
@@ -85,5 +85,19 @@ describe('authentication routes', () => {
     expect(String(validResponse.headers['set-cookie'])).toContain('HttpOnly');
     expect(invalidResponse.status).toBe(401);
     expect(invalidResponse.body.error).toBe('INVALID_CREDENTIALS');
+
+    const meResponse = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${validResponse.body.token}`);
+    expect(meResponse.status).toBe(200);
+    expect(meResponse.body.email).toBe(email);
+
+    const unauthMe = await request(app).get('/api/auth/me');
+    expect(unauthMe.status).toBe(401);
+
+    const logoutResponse = await request(app)
+      .post('/api/auth/logout')
+      .set('Authorization', `Bearer ${validResponse.body.token}`);
+    expect(logoutResponse.status).toBe(200);
   });
 });
